@@ -34,6 +34,13 @@ export class FarmSelectionEvent {
   @Column({ name: 'coverage_snapshot', type: 'jsonb' })
   coverageSnapshot: unknown;
 
+  /**
+   * Spec 113 — criterios vigentes y resumen por fase al decidir. `NULL` en las
+   * decisiones anteriores al spec ("sin criterios registrados").
+   */
+  @Column({ name: 'criteria_snapshot', type: 'jsonb', nullable: true })
+  criteriaSnapshot: unknown;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamp' })
   createdAt: Date;
 }

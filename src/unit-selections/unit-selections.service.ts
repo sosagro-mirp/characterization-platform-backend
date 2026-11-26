@@ -5,11 +5,14 @@ import {
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { ProductionUnitsService } from '../production-units/production-units.service';
+import { CriteriaMatrixService } from '../selection-criteria/criteria-matrix.service';
 import type { SelectionStatus } from './entities/farm-selection.entity';
 import { SELECTION_STATUSES } from './entities/farm-selection.entity';
 
 // Spec 99 — decisión humana sobre cada finca (incluida / excluida / en revisión),
-// con motivo y un historial inalterable. El sistema no evalúa criterios.
+// con motivo y un historial inalterable. Los criterios del spec 113 son
+// informativos: no bloquean ni sugieren la decisión; su resumen queda en
+// `criteria_snapshot` de cada evento.
 
 /** Meta de unidades productivas del proyecto. Aviso, no tope (spec 99). */
 export const SELECTION_TARGET = 40;
@@ -29,6 +32,8 @@ export interface SelectionEventView {
   userName: string;
   createdAt: Date;
   coverageSnapshot: unknown;
+  /** Spec 113 — `null` en decisiones anteriores al spec. */
+  criteriaSnapshot: unknown;
 }
 
 type StatusCounts = Record<SelectionStatus, number>;
@@ -55,6 +60,7 @@ export class UnitSelectionsService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly units: ProductionUnitsService,
+    private readonly criteria: CriteriaMatrixService,
   ) {}
 
   async set(
@@ -65,6 +71,7 @@ export class UnitSelectionsService {
     // La cobertura se calcula antes de abrir la transacción (lee mucho) y
     // lanza 404 si la finca no existe.
     const coverage = await this.units.getFarmCoverage(farmId);
+    const criteriaSnapshot = await this.criteria.snapshot(farmId);
     const userName = await this.userName(actor.userId);
 
     return this.dataSource.transaction(async (manager) => {
@@ -115,8 +122,9 @@ export class UnitSelectionsService {
 
       await manager.query(
         `INSERT INTO farm_selection_events
-           (farm_id, from_status, to_status, reason, user_id, user_name, coverage_snapshot)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+           (farm_id, from_status, to_status, reason, user_id, user_name,
+            coverage_snapshot, criteria_snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)`,
         [
           farmId,
           current?.status ?? null,
@@ -125,6 +133,7 @@ export class UnitSelectionsService {
           actor.userId,
           userName,
           JSON.stringify(coverage.instruments),
+          JSON.stringify(criteriaSnapshot),
         ],
       );
       return rows[0];
@@ -140,7 +149,8 @@ export class UnitSelectionsService {
     return this.dataSource.query<SelectionEventView[]>(
       `SELECT from_status AS "fromStatus", to_status AS "toStatus", reason,
               user_name AS "userName", created_at AS "createdAt",
-              coverage_snapshot AS "coverageSnapshot"
+              coverage_snapshot AS "coverageSnapshot",
+              criteria_snapshot AS "criteriaSnapshot"
          FROM farm_selection_events
         WHERE farm_id = $1
         ORDER BY created_at DESC, event_id DESC`,

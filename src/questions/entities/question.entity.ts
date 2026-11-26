@@ -66,6 +66,18 @@ export class Question {
   })
   isSelectionCriteria: boolean;
 
+  /**
+   * Spec 113 (D113-6) — dato sensible (p. ej. pertenencia étnica). Un criterio
+   * que usa una pregunta sensible es sensible: el MCP solo da conteos.
+   */
+  @Column({
+    name: 'is_sensitive',
+    type: 'boolean',
+    nullable: false,
+    default: false,
+  })
+  isSensitive: boolean;
+
   @Column({
     name: 'is_key_question',
     type: 'boolean',

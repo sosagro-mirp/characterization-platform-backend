@@ -193,6 +193,28 @@ export class OptionsQuestionService {
       });
     }
 
+    // Spec 113 — una opción usada por un criterio de selección no se borra
+    // (`option_ids` es un arreglo, sin FK: la guarda es esta).
+    const criteria = await this.optionsQuestionRepository.manager.query<
+      { criterionId: string; name: string }[]
+    >(
+      `SELECT DISTINCT sc.criterion_id AS "criterionId", sc.name
+         FROM selection_criterion_conditions c
+         JOIN selection_criteria sc ON sc.criterion_id = c.criterion_id
+        WHERE $1::uuid = ANY(c.option_ids) OR $1::uuid = ANY(c.unit_option_ids)
+        ORDER BY sc.name`,
+      [optionId],
+    );
+    if (criteria.length > 0) {
+      throw new ConflictException({
+        message:
+          'No se puede borrar esta opción: la usan los criterios de selección ' +
+          `${criteria.map((c) => `«${c.name}»`).join(', ')}.`,
+        optionId,
+        criteria,
+      });
+    }
+
     await this.optionsQuestionRepository.remove(option);
   }
 

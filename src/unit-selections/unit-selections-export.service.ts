@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
 import * as ExcelJS from 'exceljs';
@@ -8,6 +8,8 @@ import {
   addFilteredSheet,
   extendAutoFilters,
 } from '../production-units/production-units-export.service';
+import { CriteriaMatrixService } from '../selection-criteria/criteria-matrix.service';
+import { VERDICT_LABEL } from '../selection-criteria/criteria-workbook';
 import type { SelectionStatus } from './entities/farm-selection.entity';
 import { SELECTION_TARGET } from './unit-selections.service';
 
@@ -53,6 +55,9 @@ export class UnitSelectionsExportService {
     private readonly dataSource: DataSource,
     @InjectRepository(DataExportLog)
     private readonly logs: Repository<DataExportLog>,
+    // Spec 113 (D113-12) — veredicto de criterios por fase. `@Optional()` solo
+    // para la suite unitaria que arma el servicio a mano; en la app siempre está.
+    @Optional() private readonly criteria?: CriteriaMatrixService,
   ) {}
 
   async export(
@@ -85,8 +90,20 @@ export class UnitSelectionsExportService {
       `SELECT count(*)::int AS n FROM farms`,
     );
 
+    const verdicts = new Map<string, [string, string]>();
+    if (this.criteria) {
+      const { rows } = await this.criteria.matrix();
+      for (const r of rows) {
+        verdicts.set(r.farmId, [
+          VERDICT_LABEL[r.summary.preselection.verdict],
+          VERDICT_LABEL[r.summary.selection.verdict],
+        ]);
+      }
+    }
+
     const buffer = await this.buildWorkbook(
       decisions,
+      this.criteria ? verdicts : null,
       events,
       farmCount,
       filters,
@@ -108,6 +125,7 @@ export class UnitSelectionsExportService {
 
   private async buildWorkbook(
     decisions: DecisionRow[],
+    verdicts: Map<string, [string, string]> | null,
     events: EventRow[],
     farmCount: number,
     filters: Record<string, unknown>,
@@ -126,6 +144,9 @@ export class UnitSelectionsExportService {
       'Motivo',
       'Versión',
       'Actualizada',
+      ...(verdicts
+        ? ['Preselección (criterios)', 'Selección (criterios)']
+        : []),
     ]);
     for (const d of decisions) {
       sheet.addRow([
@@ -138,6 +159,7 @@ export class UnitSelectionsExportService {
         d.reason,
         d.version,
         d.updated_at,
+        ...(verdicts ? (verdicts.get(d.farm_id) ?? ['', '']) : []),
       ]);
     }
 

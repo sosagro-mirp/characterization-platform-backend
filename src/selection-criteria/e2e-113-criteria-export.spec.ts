@@ -246,9 +246,12 @@ describe('Spec 113 — C18: libro de criterios', () => {
     const wb = await roundTrip(INPUT);
     for (const name of ['Criterios', 'Preguntas', 'Matriz', 'Ajustes']) {
       const ws = wb.getWorksheet(name)!;
-      const range = ws.autoFilter as { to: { row: number; column: number } };
-      expect(range.to.row).toBe(ws.rowCount);
-      expect(range.to.column).toBe(headers(ws).length);
+      // Al releer, ExcelJS devuelve el rango como cadena A1 ("A1:K4").
+      const ref = ws.autoFilter as unknown as string;
+      const end = /:([A-Z]+)(\d+)$/.exec(ref);
+      expect(end).not.toBeNull();
+      expect(Number(end![2])).toBe(ws.rowCount);
+      expect(ws.getColumn(end![1]).number).toBe(headers(ws).length);
     }
   });
 
