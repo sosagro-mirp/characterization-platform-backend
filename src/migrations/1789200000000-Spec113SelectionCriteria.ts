@@ -13,6 +13,10 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 //   questions.is_sensitive                   marca de pregunta sensible (D113-6)
 //   farm_selection_events.criteria_snapshot  resumen de criterios en cada decisión del 99
 //
+// `version` es el control de edición y la clave de cada revisión (sube también
+// al archivar o restaurar); `definition_version` solo sube cuando cambia la
+// definición, y es contra ella que un ajuste manual queda desactualizado.
+//
 // Los resultados automáticos NO se guardan: se calculan al leer (C20).
 // `questions` y `farms` se protegen con RESTRICT: una pregunta usada por un
 // criterio o una finca con ajustes no se borran.
@@ -31,6 +35,7 @@ export class Spec113SelectionCriteria1789200000000 implements MigrationInterface
         "combination" character varying(10) NOT NULL DEFAULT 'all',
         "sort_order" integer NOT NULL DEFAULT 0,
         "version" integer NOT NULL DEFAULT 1,
+        "definition_version" integer NOT NULL DEFAULT 1,
         "archived_at" TIMESTAMP,
         "created_by" uuid,
         "updated_by" uuid,

@@ -53,6 +53,13 @@ export class SelectionCriterion {
   @Column({ type: 'int', default: 1 })
   version: number;
 
+  /**
+   * Sube solo cuando cambia la definición (no al archivar ni restaurar). Un
+   * ajuste manual queda desactualizado contra esta versión.
+   */
+  @Column({ name: 'definition_version', type: 'int', default: 1 })
+  definitionVersion: number;
+
   @Column({ name: 'archived_at', type: 'timestamp', nullable: true })
   archivedAt: Date | null;
 

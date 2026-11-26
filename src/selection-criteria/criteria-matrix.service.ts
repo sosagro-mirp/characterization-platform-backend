@@ -167,7 +167,8 @@ export class CriteriaMatrixService {
     if (!farm || !criterion) return null;
     return {
       auto: this.evaluate(farm, criterion, ctx).status,
-      criterionVersion: criterion.version,
+      // Versión de la definición: archivar o restaurar no desactualiza ajustes.
+      criterionVersion: criterion.definitionVersion,
     };
   }
 
@@ -181,7 +182,7 @@ export class CriteriaMatrixService {
         return {
           criterionId: c.criterionId,
           name: c.name,
-          version: c.version,
+          version: c.definitionVersion,
           phase: c.phase,
           kind: c.kind,
           weight: c.weight,
@@ -310,7 +311,7 @@ export class CriteriaMatrixService {
               },
               {
                 autoStatus: evaluated.status,
-                criterionVersion: criterion.version,
+                criterionVersion: criterion.definitionVersion,
               },
             ),
             updatedBy: raw.updated_by_name ?? 'Desconocido',

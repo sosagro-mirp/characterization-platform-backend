@@ -87,7 +87,10 @@ export interface CriterionView {
   weight: CriterionWeight;
   combination: CriterionCombination;
   sortOrder: number;
+  /** Control de edición y clave de revisión (sube también al archivar/restaurar). */
   version: number;
+  /** Versión de la definición: contra ella se marca un ajuste desactualizado. */
+  definitionVersion: number;
   archived: boolean;
   archivedAt: Date | null;
   createdAt: Date;
@@ -188,12 +191,13 @@ export class SelectionCriteriaService {
       combination: CriterionCombination;
       sort_order: number;
       version: number;
+      definition_version: number;
       archived_at: Date | null;
       created_at: Date;
       updated_at: Date;
     }>(
       `SELECT criterion_id, name, description, phase, kind, weight, combination,
-              sort_order, version, archived_at, created_at, updated_at
+              sort_order, version, definition_version, archived_at, created_at, updated_at
          FROM selection_criteria
         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
         ORDER BY sort_order, name`,
@@ -380,6 +384,7 @@ export class SelectionCriteriaService {
         combination: r.combination,
         sortOrder: r.sort_order,
         version: r.version,
+        definitionVersion: r.definition_version,
         archived: r.archived_at !== null,
         archivedAt: r.archived_at,
         createdAt: r.created_at,
@@ -456,7 +461,8 @@ export class SelectionCriteriaService {
         `UPDATE selection_criteria
             SET name = $2, description = $3, phase = $4, kind = $5, weight = $6,
                 combination = $7, sort_order = COALESCE($8, sort_order),
-                version = version + 1, updated_by = $9, updated_at = now()
+                version = version + 1, definition_version = definition_version + 1,
+                updated_by = $9, updated_at = now()
           WHERE criterion_id = $1`,
         [
           criterionId,
@@ -486,6 +492,38 @@ export class SelectionCriteriaService {
       await this.writeRevision(m, criterionId, version + 1, actor, userName);
     });
     return this.get(criterionId);
+  }
+
+  /**
+   * Reordena: `sort_order` = posición en la lista. No sube la versión ni deja
+   * revisión (el orden no cambia la evaluación) y no desactualiza ajustes.
+   */
+  async reorder(
+    criterionIds: string[],
+    actor: Actor,
+  ): Promise<CriterionView[]> {
+    const ids = uniq(criterionIds);
+    if (ids.length !== criterionIds.length) {
+      throw new BadRequestException('Hay criterios repetidos en el orden.');
+    }
+    await this.dataSource.transaction(async (m) => {
+      const found = await m.query<{ criterion_id: string }[]>(
+        `SELECT criterion_id FROM selection_criteria
+          WHERE criterion_id = ANY($1::uuid[]) FOR UPDATE`,
+        [ids],
+      );
+      if (found.length !== ids.length) {
+        throw new BadRequestException('Algún criterio no existe.');
+      }
+      await m.query(
+        `UPDATE selection_criteria c
+            SET sort_order = o.ord, updated_by = $2
+           FROM unnest($1::uuid[]) WITH ORDINALITY AS o(id, ord)
+          WHERE c.criterion_id = o.id`,
+        [ids, actor.userId],
+      );
+    });
+    return this.list(true);
   }
 
   archive(criterionId: string, actor: Actor) {
@@ -589,9 +627,11 @@ export class SelectionCriteriaService {
         combination: string;
         sort_order: number;
         archived_at: Date | null;
+        definition_version: number;
       }[]
     >(
-      `SELECT name, description, phase, kind, weight, combination, sort_order, archived_at
+      `SELECT name, description, phase, kind, weight, combination, sort_order,
+              archived_at, definition_version
          FROM selection_criteria WHERE criterion_id = $1`,
       [criterionId],
     );
@@ -627,6 +667,7 @@ export class SelectionCriteriaService {
       [criterionId],
     );
     const definition = {
+      definitionVersion: c.definition_version,
       name: c.name,
       description: c.description,
       phase: c.phase,

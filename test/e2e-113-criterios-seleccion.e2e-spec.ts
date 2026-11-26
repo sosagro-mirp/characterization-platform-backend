@@ -690,5 +690,53 @@ describe('Spec 113 — criterios de selección (e2e)', () => {
         .set(auth(adminToken))
         .expect(404);
     });
+
+    // Decisión del 2026-11-26: archivar o restaurar no cambia la definición,
+    // así que no desactualiza los ajustes manuales.
+    it('archivar y restaurar no deja el ajuste desactualizado', async () => {
+      const r = (await matrixRow(farmId)).results[criterionId];
+      expect(r.override).not.toBeNull();
+      expect(r.override?.stale).toBe(false);
+    });
+  });
+
+  describe('Orden de los criterios (decisión del 2026-11-26)', () => {
+    it('reordenar no sube la versión ni deja revisión', async () => {
+      const before = await http()
+        .get(`/api/selection-criteria/${criterionId}`)
+        .set(auth(adminToken))
+        .expect(200);
+      const revisionsBefore = await http()
+        .get(`/api/selection-criteria/${criterionId}/revisions`)
+        .set(auth(adminToken))
+        .expect(200);
+      await http()
+        .put('/api/selection-criteria/order')
+        .set(auth(pollsterToken))
+        .send({ criterionIds: [criterionId] })
+        .expect(403);
+      await http()
+        .put('/api/selection-criteria/order')
+        .set(auth(researcherToken))
+        .send({ criterionIds: [criterionId] })
+        .expect(200);
+      const after = await http()
+        .get(`/api/selection-criteria/${criterionId}`)
+        .set(auth(adminToken))
+        .expect(200);
+      expect(
+        (after.body as CriterionBody & { sortOrder: number }).sortOrder,
+      ).toBe(1);
+      expect((after.body as CriterionBody).version).toBe(
+        (before.body as CriterionBody).version,
+      );
+      const revisionsAfter = await http()
+        .get(`/api/selection-criteria/${criterionId}/revisions`)
+        .set(auth(adminToken))
+        .expect(200);
+      expect((revisionsAfter.body as unknown[]).length).toBe(
+        (revisionsBefore.body as unknown[]).length,
+      );
+    });
   });
 });

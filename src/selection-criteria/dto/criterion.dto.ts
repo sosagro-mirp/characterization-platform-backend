@@ -149,6 +149,15 @@ export class UpdateCriterionDto extends CriterionDefinitionDto {
   expectedVersion: number;
 }
 
+/** Orden de los criterios (todos o parte); no crea versión ni revisión. */
+export class ReorderCriteriaDto {
+  @ApiProperty({ type: [String], format: 'uuid' })
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsUUID('all', { each: true })
+  criterionIds: string[];
+}
+
 export class SetOverrideDto {
   /** Resultado efectivo; `null` = volver a automático. */
   @ApiProperty({

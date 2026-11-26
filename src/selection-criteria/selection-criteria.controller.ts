@@ -24,6 +24,7 @@ import {
   ExportCriteriaDto,
   ListCriteriaQueryDto,
   OverrideHistoryQueryDto,
+  ReorderCriteriaDto,
   SetOverrideDto,
   UpdateCriterionDto,
 } from './dto/criterion.dto';
@@ -109,6 +110,19 @@ export class SelectionCriteriaController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.criteria.create(dto, { userId: user.userId });
+  }
+
+  // Antes de `PUT :id` para que no la capture.
+  @Put('order')
+  @JwtOnly()
+  @ApiOperation({
+    summary: 'Reordena los criterios; no crea versión ni desactualiza ajustes',
+  })
+  reorder(
+    @Body() dto: ReorderCriteriaDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.criteria.reorder(dto.criterionIds, { userId: user.userId });
   }
 
   @Get(':id')
