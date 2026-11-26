@@ -408,6 +408,7 @@ export class InstrumentsService {
                 type: question.type,
                 isRequired: question.isRequired,
                 isSelectionCriteria: question.isSelectionCriteria,
+                isSensitive: question.isSensitive,
                 isKeyQuestion: question.isKeyQuestion,
                 order: question.order,
                 systemField: question.systemField ?? undefined,
@@ -668,6 +669,8 @@ export class InstrumentsService {
           text: question.text,
           isRequired: question.isRequired,
           isSelectionCriteria: question.isSelectionCriteria,
+          // Spec 113 — marca de dato sensible, editable desde el editor.
+          isSensitive: question.isSensitive,
           isKeyQuestion: question.isKeyQuestion,
           order: question.order,
           systemField: question.systemField ?? null,

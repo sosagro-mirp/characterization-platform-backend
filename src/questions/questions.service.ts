@@ -56,6 +56,9 @@ export interface SearchQuestionsItem {
   instrumentId: string;
   instrumentName: string;
   instrumentCode: string | null;
+  /** Spec 113 — para destacarla en el selector de preguntas de criterios. */
+  isSelectionCriteria: boolean;
+  isSensitive: boolean;
   /** Respuestas que ya tiene la pregunta — decide archivar vs. borrar. */
   responseCount: number;
 }
@@ -156,6 +159,8 @@ export class QuestionsService {
         'instrument.instrumentId AS "instrumentId"',
         'instrument.name AS "instrumentName"',
         'instrument.code AS "instrumentCode"',
+        'question.isSelectionCriteria AS "isSelectionCriteria"',
+        'question.isSensitive AS "isSensitive"',
       ])
       .addSelect('COUNT(response.responseId)', 'responseCount')
       .where(`${NORMALIZE('question.text')} LIKE ${NORMALIZE(':needle')}`, {
@@ -171,6 +176,8 @@ export class QuestionsService {
       .addGroupBy('instrument.instrumentId')
       .addGroupBy('instrument.name')
       .addGroupBy('instrument.code')
+      .addGroupBy('question.isSelectionCriteria')
+      .addGroupBy('question.isSensitive')
       .orderBy('instrument.name', 'ASC')
       .addOrderBy('section.order', 'ASC')
       .addOrderBy('question.order', 'ASC');

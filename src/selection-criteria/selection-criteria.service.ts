@@ -49,6 +49,9 @@ export interface QuestionRef {
   archived: boolean;
   isSensitive: boolean;
   isSelectionCriteria: boolean;
+  sectionId: string;
+  /** Opciones vigentes de la pregunta (para reabrir el editor). */
+  questionOptions: { optionId: string; text: string; isOther: boolean }[];
 }
 
 export interface OptionRef {
@@ -249,8 +252,19 @@ export class SelectionCriteriaService {
         archived_at: Date | null;
         is_sensitive: boolean;
         is_selection_criteria: boolean;
+        section_id: string;
+        question_options:
+          | { optionId: string; text: string; isOther: boolean }[]
+          | null;
       }>(
         `SELECT cq.condition_id, q.question_id, q.text, t.name AS type_name,
+                s.section_id,
+                (SELECT json_agg(json_build_object('optionId', o.option_id,
+                          'text', o.text, 'isOther', COALESCE(o.is_other, false))
+                          ORDER BY o.value NULLS LAST, o.text)
+                   FROM options_question o
+                  WHERE o.question_id = q.question_id AND o.archived_at IS NULL)
+                  AS question_options,
                 s.name AS section_name, i.instrument_id, i.name AS instrument_name,
                 i.code AS instrument_code, i.scope_level, i.coverage_group,
                 (SELECT array_agg(ic.crop_id) FROM instruments_crops ic
@@ -302,6 +316,8 @@ export class SelectionCriteriaService {
         archived: r.archived_at !== null,
         isSensitive: r.is_sensitive,
         isSelectionCriteria: r.is_selection_criteria,
+        sectionId: r.section_id,
+        questionOptions: r.question_options ?? [],
       });
       questionsByCondition.set(r.condition_id, list);
     }
