@@ -763,6 +763,91 @@ describe('Spec 113 — criterios de selección (e2e)', () => {
       expect(JSON.stringify(res.body)).toContain('Spec113');
     });
 
+    it('409: borrar un instrumento con preguntas usadas por un criterio', async () => {
+      // El criterio «Spec113 Sección» usa la pregunta de este instrumento.
+      const res = await http()
+        .delete(`/api/instruments/${farmerInstrumentId}`)
+        .set(auth(adminToken))
+        .expect(409);
+      expect(JSON.stringify(res.body)).toContain('Spec113 Sección');
+    });
+
+    it('una opción archivada que el criterio ya usaba sigue permitiendo editarlo', async () => {
+      const [q] = await ds.query<{ question_id: string }[]>(
+        `INSERT INTO questions (question_id, section_id, text, type_id, is_required, "order")
+         SELECT gen_random_uuid(), $1, 'Spec113 Opción archivable', type_id, false, 4
+           FROM types_of_questions WHERE name = 'single_choice' RETURNING question_id`,
+        [sectionId],
+      );
+      const [option] = await ds.query<{ option_id: string }[]>(
+        `INSERT INTO options_question (option_id, question_id, text)
+         VALUES (gen_random_uuid(), $1, 'Spec113 Vieja') RETURNING option_id`,
+        [q.question_id],
+      );
+      const body = criterionBody({
+        name: `Spec113 Archivada ${RUN}`,
+        conditions: [
+          {
+            questionIds: [q.question_id],
+            operator: 'in',
+            optionIds: [option.option_id],
+            quantifier: 'any',
+          },
+        ],
+      });
+      const created = await http()
+        .post('/api/selection-criteria')
+        .set(auth(adminToken))
+        .send(body)
+        .expect(201);
+      const id = (created.body as CriterionBody).criterionId;
+      await http()
+        .patch(
+          `/api/questions/${q.question_id}/options/${option.option_id}/archive`,
+        )
+        .set(auth(adminToken))
+        .expect(200);
+      const edited = await http()
+        .put(`/api/selection-criteria/${id}`)
+        .set(auth(adminToken))
+        .send({
+          ...body,
+          description: 'Editado tras archivar',
+          expectedVersion: 1,
+        })
+        .expect(200);
+      expect((edited.body as { warnings: string[] }).warnings).toContain(
+        'opcion_archivada',
+      );
+      // Un criterio nuevo no puede elegir la opción archivada.
+      await http()
+        .post('/api/selection-criteria')
+        .set(auth(adminToken))
+        .send({ ...body, name: `Spec113 Archivada nueva ${RUN}` })
+        .expect(400);
+
+      // Archivar dos veces no crea una revisión vacía.
+      await http()
+        .post(`/api/selection-criteria/${id}/archive`)
+        .set(auth(adminToken))
+        .expect(200);
+      const once = await http()
+        .get(`/api/selection-criteria/${id}/revisions`)
+        .set(auth(adminToken))
+        .expect(200);
+      await http()
+        .post(`/api/selection-criteria/${id}/archive`)
+        .set(auth(adminToken))
+        .expect(200);
+      const twice = await http()
+        .get(`/api/selection-criteria/${id}/revisions`)
+        .set(auth(adminToken))
+        .expect(200);
+      expect((twice.body as unknown[]).length).toBe(
+        (once.body as unknown[]).length,
+      );
+    });
+
     it('una API key lee pero no escribe (@JwtOnly)', async () => {
       const created = await http()
         .post('/api/api-keys')

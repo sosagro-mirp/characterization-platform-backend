@@ -290,12 +290,21 @@ export class SelectionCriteriaService {
       conditions.flatMap((c) => [...c.option_ids, ...c.unit_option_ids]),
     );
     const options = optionIds.length
-      ? await q<{ option_id: string; text: string; question_id: string }>(
-          `SELECT option_id, text, question_id FROM options_question
+      ? await q<{
+          option_id: string;
+          text: string;
+          question_id: string;
+          archived: boolean;
+        }>(
+          `SELECT option_id, text, question_id, archived_at IS NOT NULL AS archived
+             FROM options_question
             WHERE option_id = ANY($1::uuid[])`,
           [optionIds],
         )
       : [];
+    const archivedOptions = new Set(
+      options.filter((o) => o.archived).map((o) => o.option_id),
+    );
     const optionById = new Map(
       options.map((o) => [
         o.option_id,
@@ -338,6 +347,7 @@ export class SelectionCriteriaService {
         list.flatMap((id) => {
           const o = optionById.get(id);
           if (!o) warnings.add('opcion_inexistente');
+          else if (archivedOptions.has(id)) warnings.add('opcion_archivada');
           return o ? [o] : [];
         });
       const view: ConditionView = {
@@ -448,7 +458,14 @@ export class SelectionCriteriaService {
     dto: UpdateCriterionDto,
     actor: Actor,
   ): Promise<CriterionView> {
-    const def = await this.validate(dto);
+    // Las opciones que el criterio ya usaba siguen valiendo aunque se hayan
+    // archivado después: si no, ningún PUT sobre él pasaría la validación.
+    const previous = await this.dataSource.query<{ id: string }[]>(
+      `SELECT DISTINCT unnest(option_ids || unit_option_ids) AS id
+         FROM selection_criterion_conditions WHERE criterion_id = $1`,
+      [criterionId],
+    );
+    const def = await this.validate(dto, new Set(previous.map((r) => r.id)));
     const userName = await resolveUserName(this.dataSource, actor.userId);
     await this.dataSource.transaction(async (m) => {
       const version = await this.lockVersion(m, criterionId);
@@ -714,6 +731,7 @@ export class SelectionCriteriaService {
   /** Reglas de "Operadores por tipo de pregunta" (C03). Lanza 400 con el motivo. */
   private async validate(
     dto: CriterionDefinitionDto,
+    keptOptionIds: Set<string> = new Set(),
   ): Promise<NormalizedDefinition> {
     const bad = (message: string) => new BadRequestException(message);
     if (dto.kind === 'exclusion' && dto.weight === 'desirable') {
@@ -754,14 +772,15 @@ export class SelectionCriteriaService {
       `SELECT q.question_id, t.name AS type_name,
               COALESCE(i.scope_level, 'farm') AS scope_level,
               (SELECT array_agg(o.option_id) FROM options_question o
-                WHERE o.question_id = q.question_id AND o.archived_at IS NULL)
+                WHERE o.question_id = q.question_id
+                  AND (o.archived_at IS NULL OR o.option_id = ANY($2::uuid[])))
                 AS option_ids
          FROM questions q
          JOIN types_of_questions t ON t.type_id = q.type_id
          JOIN sections s ON s.section_id = q.section_id
          JOIN instruments i ON i.instrument_id = s.instrument_id
         WHERE q.question_id = ANY($1::uuid[])`,
-      [questionIds],
+      [questionIds, [...keptOptionIds]],
     );
     const byId = new Map(questions.map((q) => [q.question_id, q]));
 
