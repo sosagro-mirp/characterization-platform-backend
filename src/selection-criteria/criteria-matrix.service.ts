@@ -260,7 +260,8 @@ export class CriteriaMatrixService {
         criteria.length
           ? q<RawOverride>(
               `SELECT o.farm_id, o.criterion_id, o.status, o.reason, o.version,
-                      o.auto_status_at_override, o.criterion_version, o.updated_at,
+                      o.auto_status_at_override, o.criterion_version,
+                      o.updated_at AT TIME ZONE 'UTC' AS updated_at,
                       NULLIF(concat_ws(' ', u.name, u.last_name), '') AS updated_by_name
                  FROM farm_criterion_overrides o
                  LEFT JOIN users u ON u.user_id = o.updated_by

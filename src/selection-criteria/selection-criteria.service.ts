@@ -159,7 +159,7 @@ export class SelectionCriteriaService {
   async revisions(criterionId: string): Promise<RevisionView[]> {
     await this.get(criterionId);
     return this.dataSource.query<RevisionView[]>(
-      `SELECT version, definition, user_name AS "userName", created_at AS "createdAt"
+      `SELECT version, definition, user_name AS "userName", created_at AT TIME ZONE 'UTC' AS "createdAt"
          FROM selection_criterion_revisions
         WHERE criterion_id = $1
         ORDER BY version DESC`,
@@ -197,7 +197,10 @@ export class SelectionCriteriaService {
       updated_at: Date;
     }>(
       `SELECT criterion_id, name, description, phase, kind, weight, combination,
-              sort_order, version, definition_version, archived_at, created_at, updated_at
+              sort_order, version, definition_version,
+              archived_at AT TIME ZONE 'UTC' AS archived_at,
+              created_at AT TIME ZONE 'UTC' AS created_at,
+              updated_at AT TIME ZONE 'UTC' AS updated_at
          FROM selection_criteria
         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
         ORDER BY sort_order, name`,

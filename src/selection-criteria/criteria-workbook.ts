@@ -48,6 +48,15 @@ export const STATUS_LABEL: Record<CriterionStatus, string> = {
  * Rótulo y color por favorabilidad: en una exclusión, `cumple` significa que
  * la finca queda excluida (rojo) y `no_cumple`, que no (verde).
  */
+/**
+ * Texto legible de los filtros de la vista. El frontend manda `label` ya
+ * redactado; sin él (API directa) se dice que no hay filtros descritos.
+ */
+export function describeFilters(filters: Record<string, unknown> | undefined): string {
+  const label = filters?.label;
+  return typeof label === 'string' && label.trim() ? label.trim() : 'Sin filtros';
+}
+
 export function presentStatus(
   kind: 'inclusion' | 'exclusion',
   status: CriterionStatus,
@@ -279,7 +288,7 @@ export function buildCriteriaWorkbook(input: WorkbookInput): ExcelJS.Workbook {
   meta.addRows([
     ['Generado', new Date()],
     ['Usuario', input.meta.user],
-    ['Filtros de la vista', JSON.stringify(input.meta.filters)],
+    ['Filtros de la vista', describeFilters(input.meta.filters)],
     ['Fincas exportadas', input.rows.length],
     ['Criterios vigentes', criteria.length],
     [],

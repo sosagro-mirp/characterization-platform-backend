@@ -183,7 +183,7 @@ export class CriterionOverridesService {
       `SELECT e.criterion_id AS "criterionId", c.name AS "criterionName",
               e.from_status AS "fromStatus", e.to_status AS "toStatus", e.reason,
               e.auto_status AS "autoStatus", e.criterion_version AS "criterionVersion",
-              e.user_name AS "userName", e.created_at AS "createdAt"
+              e.user_name AS "userName", e.created_at AT TIME ZONE 'UTC' AS "createdAt"
          FROM farm_criterion_override_events e
          JOIN selection_criteria c ON c.criterion_id = e.criterion_id
         WHERE e.farm_id = $1 AND ($2::uuid IS NULL OR e.criterion_id = $2::uuid)

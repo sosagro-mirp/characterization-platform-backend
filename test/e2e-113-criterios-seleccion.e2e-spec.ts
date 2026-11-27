@@ -42,7 +42,7 @@ interface CriterionBody {
 interface MatrixResult {
   auto: string;
   effective: string;
-  override: { status: string; stale: boolean } | null;
+  override: { status: string; stale: boolean; updatedAt: string } | null;
   conditions: { result: string; surveyIds: string[] }[];
 }
 
@@ -489,6 +489,10 @@ describe('Spec 113 — criterios de selección (e2e)', () => {
       expect(r.auto).toBe('parcial');
       expect(r.effective).toBe('cumple');
       expect(r.override?.stale).toBe(false);
+      // La fecha es el instante real, sin importar la zona horaria del servidor
+      // (hallazgo del TC-014: salía desplazada 5 horas).
+      const age = Date.now() - new Date(r.override!.updatedAt).getTime();
+      expect(Math.abs(age)).toBeLessThan(2 * 60 * 1000);
     });
 
     it('una versión vieja recibe 409', async () => {
