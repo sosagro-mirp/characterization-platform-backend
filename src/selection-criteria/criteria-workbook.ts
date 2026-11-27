@@ -45,18 +45,22 @@ export const STATUS_LABEL: Record<CriterionStatus, string> = {
 };
 
 /**
- * Rótulo y color por favorabilidad: en una exclusión, `cumple` significa que
- * la finca queda excluida (rojo) y `no_cumple`, que no (verde).
- */
-/**
  * Texto legible de los filtros de la vista. El frontend manda `label` ya
  * redactado; sin él (API directa) se dice que no hay filtros descritos.
  */
-export function describeFilters(filters: Record<string, unknown> | undefined): string {
+export function describeFilters(
+  filters: Record<string, unknown> | undefined,
+): string {
   const label = filters?.label;
-  return typeof label === 'string' && label.trim() ? label.trim() : 'Sin filtros';
+  return typeof label === 'string' && label.trim()
+    ? label.trim().slice(0, 500)
+    : 'Sin filtros';
 }
 
+/**
+ * Rótulo y color por favorabilidad: en una exclusión, `cumple` significa que
+ * la finca queda excluida (rojo) y `no_cumple`, que no (verde).
+ */
 export function presentStatus(
   kind: 'inclusion' | 'exclusion',
   status: CriterionStatus,

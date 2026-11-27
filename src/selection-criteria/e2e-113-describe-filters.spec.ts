@@ -17,4 +17,8 @@ describe('e2e-113 — describeFilters', () => {
     expect(describeFilters({ departmentId: 'x' })).toBe('Sin filtros');
     expect(describeFilters(undefined)).toBe('Sin filtros');
   });
+
+  it('acota el texto a 500 caracteres', () => {
+    expect(describeFilters({ label: 'x'.repeat(900) })).toHaveLength(500);
+  });
 });
