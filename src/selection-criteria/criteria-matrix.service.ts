@@ -498,13 +498,16 @@ export class CriteriaMatrixService {
         criterion.cropIds.length === 0 || criterion.cropIds.includes(c.cropId),
     );
     return applicable.map((crop) => {
-      const direct = farmSurveys.find((s) => s.farmCropId === crop.farmCropId);
-      // Sin cultivo en la encuesta: se infiere si el instrumento aplica a uno solo.
+      // La encuesta más reciente del cultivo (D113-8), directa o inferida: sin
+      // cultivo en la encuesta se infiere si el instrumento aplica a uno solo.
+      // `farmSurveys` ya viene de la más nueva a la más vieja.
+      const survey = farmSurveys.find(
+        (s) =>
+          s.farmCropId === crop.farmCropId ||
+          (s.farmCropId === null && forInstrument.length === 1),
+      );
       const inferredSurvey =
-        !direct && forInstrument.length === 1
-          ? farmSurveys.find((s) => s.farmCropId === null)
-          : undefined;
-      const survey = direct ?? inferredSurvey;
+        survey && survey.farmCropId === null ? survey : undefined;
       return build(
         'farm_crop',
         crop.farmCropId,

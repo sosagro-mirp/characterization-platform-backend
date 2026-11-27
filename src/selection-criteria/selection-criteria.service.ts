@@ -542,6 +542,13 @@ export class SelectionCriteriaService {
     const userName = await resolveUserName(this.dataSource, actor.userId);
     await this.dataSource.transaction(async (m) => {
       const version = await this.lockVersion(m, criterionId);
+      const [current] = await m.query<{ archived: boolean }[]>(
+        `SELECT archived_at IS NOT NULL AS archived FROM selection_criteria
+          WHERE criterion_id = $1`,
+        [criterionId],
+      );
+      // Ya está en ese estado: no sube la versión ni deja una revisión vacía.
+      if (current?.archived === archived) return;
       await m.query(
         `UPDATE selection_criteria
             SET archived_at = ${archived ? 'now()' : 'NULL'},
@@ -735,13 +742,24 @@ export class SelectionCriteriaService {
 
     const questionIds = uniq(dto.conditions.flatMap((c) => c.questionIds));
     const questions = await this.dataSource.query<
-      { question_id: string; type_name: string; option_ids: string[] | null }[]
+      {
+        question_id: string;
+        type_name: string;
+        scope_level: string;
+        option_ids: string[] | null;
+      }[]
     >(
+      // Solo opciones vigentes: una archivada no se puede elegir de nuevo.
+      // Sin alcance declarado el instrumento se evalúa como `farm`.
       `SELECT q.question_id, t.name AS type_name,
+              COALESCE(i.scope_level, 'farm') AS scope_level,
               (SELECT array_agg(o.option_id) FROM options_question o
-                WHERE o.question_id = q.question_id) AS option_ids
+                WHERE o.question_id = q.question_id AND o.archived_at IS NULL)
+                AS option_ids
          FROM questions q
          JOIN types_of_questions t ON t.type_id = q.type_id
+         JOIN sections s ON s.section_id = q.section_id
+         JOIN instruments i ON i.instrument_id = s.instrument_id
         WHERE q.question_id = ANY($1::uuid[])`,
       [questionIds],
     );
@@ -756,6 +774,13 @@ export class SelectionCriteriaService {
       if (types.length > 1) {
         throw bad(
           `${label}: las preguntas equivalentes deben ser del mismo tipo (${types.join(', ')}).`,
+        );
+      }
+      // Todas en el mismo nivel: la condición se evalúa con un solo alcance.
+      const scopes = uniq(qs.map((x) => x!.scope_level));
+      if (scopes.length > 1) {
+        throw bad(
+          `${label}: las preguntas equivalentes deben ser de instrumentos con el mismo alcance (productor, finca o cultivo).`,
         );
       }
       const type = types[0];
@@ -773,7 +798,7 @@ export class SelectionCriteriaService {
           throw bad(`${label}: elige al menos una opción.`);
         if (optionIds.some((o) => !ownOptions.has(o))) {
           throw bad(
-            `${label}: alguna opción no pertenece a las preguntas de la condición.`,
+            `${label}: alguna opción no pertenece a las preguntas de la condición o está archivada.`,
           );
         }
       } else if ((c.optionIds ?? []).length > 0) {

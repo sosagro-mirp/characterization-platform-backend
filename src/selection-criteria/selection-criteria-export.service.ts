@@ -104,7 +104,7 @@ export class SelectionCriteriaExportService {
         combination: c.combination,
         departments: c.departments.map((d) => d.name).join('; '),
         crops: c.crops.map((x) => x.name).join('; '),
-        version: c.version,
+        version: c.definitionVersion,
         archived: c.archived,
         isSensitive: c.isSensitive,
         conditions: c.conditions.flatMap((k) =>

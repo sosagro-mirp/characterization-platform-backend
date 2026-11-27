@@ -612,6 +612,190 @@ describe('Spec 113 — criterios de selección (e2e)', () => {
     });
   });
 
+  describe('Hallazgos de @reviewer (2026-11-26) — guardas y validación', () => {
+    let farmerInstrumentId: string;
+    let farmerQuestionId: string;
+
+    beforeAll(async () => {
+      const [instrument] = await ds.query<{ instrument_id: string }[]>(
+        `INSERT INTO instruments (instrument_id, name, version, publish_date, is_active, scope_level)
+         VALUES (gen_random_uuid(), $1, 1, CURRENT_DATE, true, 'farmer')
+         RETURNING instrument_id`,
+        [`Spec113 Instrumento productor ${RUN}`],
+      );
+      farmerInstrumentId = instrument.instrument_id;
+      const [q] = await ds.query<{ question_id: string }[]>(
+        `WITH s AS (
+           INSERT INTO sections (section_id, name, "order", instrument_id)
+           VALUES (gen_random_uuid(), 'Spec113 Sección productor', 1, $1)
+           RETURNING section_id)
+         INSERT INTO questions (question_id, section_id, text, type_id, is_required, "order")
+         SELECT gen_random_uuid(), s.section_id, 'Spec113 ¿Productor con agua?', t.type_id, false, 1
+           FROM s, types_of_questions t WHERE t.name = 'yes_no'
+         RETURNING question_id`,
+        [farmerInstrumentId],
+      );
+      farmerQuestionId = q.question_id;
+    });
+
+    afterAll(async () => {
+      await ds.query(`DELETE FROM api_keys WHERE name LIKE $1`, [`e2e-113%`]);
+      await ds.query(`DELETE FROM selection_criteria WHERE name = $1`, [
+        `Spec113 Sección ${RUN}`,
+      ]);
+      await ds.query(
+        `DELETE FROM questions WHERE section_id IN
+           (SELECT section_id FROM sections WHERE instrument_id = $1)`,
+        [farmerInstrumentId],
+      );
+      await ds.query(`DELETE FROM sections WHERE instrument_id = $1`, [
+        farmerInstrumentId,
+      ]);
+      await ds.query(`DELETE FROM instruments WHERE instrument_id = $1`, [
+        farmerInstrumentId,
+      ]);
+    });
+
+    it('400: preguntas equivalentes de instrumentos con alcances distintos', async () => {
+      await http()
+        .post('/api/selection-criteria')
+        .set(auth(adminToken))
+        .send(
+          criterionBody({
+            name: `Spec113 Alcances ${RUN}`,
+            conditions: [
+              {
+                questionIds: [yesNoQuestionId, farmerQuestionId],
+                operator: 'is_true',
+                quantifier: 'any',
+              },
+            ],
+          }),
+        )
+        .expect(400);
+    });
+
+    it('400: ajuste sin el campo status (null es explícito)', async () => {
+      await http()
+        .put(`/api/selection-criteria/${criterionId}/overrides/${farmId}`)
+        .set(auth(adminToken))
+        .send({ reason: 'Sin status', expectedVersion: 0 })
+        .expect(400);
+    });
+
+    it('409: cambiar el tipo de una pregunta usada por un criterio', async () => {
+      const [numeric] = await ds.query<{ type_id: string }[]>(
+        `SELECT type_id FROM types_of_questions WHERE name = 'numeric'`,
+      );
+      const res = await http()
+        .patch(`/api/sections/${sectionId}/questions/${yesNoQuestionId}`)
+        .set(auth(adminToken))
+        .send({ typeId: numeric.type_id })
+        .expect(409);
+      expect(JSON.stringify(res.body)).toContain('Spec113 Criterio');
+    });
+
+    it('409: borrar una opción usada por un criterio', async () => {
+      const [q] = await ds.query<{ question_id: string }[]>(
+        `INSERT INTO questions (question_id, section_id, text, type_id, is_required, "order")
+         SELECT gen_random_uuid(), $1, 'Spec113 Opción única', type_id, false, 3
+           FROM types_of_questions WHERE name = 'single_choice' RETURNING question_id`,
+        [sectionId],
+      );
+      const [option] = await ds.query<{ option_id: string }[]>(
+        `INSERT INTO options_question (option_id, question_id, text)
+         VALUES (gen_random_uuid(), $1, 'Spec113 Sí') RETURNING option_id`,
+        [q.question_id],
+      );
+      await http()
+        .post('/api/selection-criteria')
+        .set(auth(adminToken))
+        .send(
+          criterionBody({
+            name: `Spec113 Opción ${RUN}`,
+            conditions: [
+              {
+                questionIds: [q.question_id],
+                operator: 'in',
+                optionIds: [option.option_id],
+                quantifier: 'any',
+              },
+            ],
+          }),
+        )
+        .expect(201);
+      const res = await http()
+        .delete(`/api/questions/${q.question_id}/options/${option.option_id}`)
+        .set(auth(adminToken))
+        .expect(409);
+      expect(JSON.stringify(res.body)).toContain('Spec113 Opción');
+    });
+
+    it('409: borrar la sección de una pregunta usada por un criterio', async () => {
+      // Sección sin respuestas, para que la guarda que responda sea la de criterios.
+      await http()
+        .post('/api/selection-criteria')
+        .set(auth(adminToken))
+        .send(
+          criterionBody({
+            name: `Spec113 Sección ${RUN}`,
+            departmentIds: [],
+            conditions: [
+              {
+                questionIds: [farmerQuestionId],
+                operator: 'is_true',
+                quantifier: 'any',
+              },
+            ],
+          }),
+        )
+        .expect(201);
+      const [farmerSection] = await ds.query<{ section_id: string }[]>(
+        `SELECT section_id FROM sections WHERE instrument_id = $1`,
+        [farmerInstrumentId],
+      );
+      const res = await http()
+        .delete(
+          `/api/instruments/${farmerInstrumentId}/sections/${farmerSection.section_id}`,
+        )
+        .set(auth(adminToken))
+        .expect(409);
+      expect(JSON.stringify(res.body)).toContain('Spec113');
+    });
+
+    it('una API key lee pero no escribe (@JwtOnly)', async () => {
+      const created = await http()
+        .post('/api/api-keys')
+        .set(auth(adminToken))
+        .send({
+          name: `e2e-113 ${RUN}`,
+          scopes: ['read', 'write'],
+          userId: (
+            await ds.query<{ user_id: string }[]>(
+              `SELECT user_id FROM users WHERE email = $1`,
+              [`${PREFIX}-admin@test.local`],
+            )
+          )[0].user_id,
+        })
+        .expect(201);
+      const key = (created.body as { key: string }).key;
+      await http()
+        .get('/api/selection-criteria/matrix')
+        .set('X-API-Key', key)
+        .expect(200);
+      await http()
+        .post('/api/selection-criteria')
+        .set('X-API-Key', key)
+        .send(criterionBody({ name: `Spec113 Por key ${RUN}` }))
+        .expect(403);
+      await http()
+        .put(`/api/selection-criteria/${criterionId}/overrides/${farmId}`)
+        .set('X-API-Key', key)
+        .send({ status: 'cumple', reason: 'Por key', expectedVersion: 0 })
+        .expect(403);
+    });
+  });
+
   describe('C16 — borrado de la finca protegido', () => {
     it('la vista previa de la cascada explica los ajustes', async () => {
       await http()

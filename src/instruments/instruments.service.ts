@@ -1,6 +1,7 @@
 import { resolveSystemField } from '../questions/system-fields/system-field-registry';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   Optional,
@@ -305,6 +306,30 @@ export class InstrumentsService {
       throw new BadRequestException(
         'Cannot delete an instrument that has associated surveys. Deactivate it instead.',
       );
+    }
+
+    // Spec 113 — preguntas usadas por criterios de selección (FK RESTRICT).
+    const criteria = await this.instrumentsRepository.manager.query<
+      { criterionId: string; name: string }[]
+    >(
+      `SELECT DISTINCT sc.criterion_id AS "criterionId", sc.name
+         FROM selection_criterion_condition_questions cq
+         JOIN questions q ON q.question_id = cq.question_id
+         JOIN sections s ON s.section_id = q.section_id
+         JOIN selection_criterion_conditions c ON c.condition_id = cq.condition_id
+         JOIN selection_criteria sc ON sc.criterion_id = c.criterion_id
+        WHERE s.instrument_id = $1
+        ORDER BY sc.name`,
+      [id],
+    );
+    if (criteria.length > 0) {
+      throw new ConflictException({
+        message:
+          'No se puede borrar: preguntas de este instrumento las usan los criterios de selección ' +
+          `${criteria.map((c) => `«${c.name}»`).join(', ')}.`,
+        instrumentId: id,
+        criteria,
+      });
     }
 
     // Spec 85: el instrumento cae con sus secciones y preguntas, y los

@@ -66,6 +66,15 @@ export class CriterionOverridesService {
     const userName = await resolveUserName(this.dataSource, actor.userId);
 
     return this.dataSource.transaction(async (m) => {
+      // Se vuelve a mirar dentro de la transacción: pudo archivarse mientras
+      // se calculaba el automático.
+      const [locked] = await m.query<{ archived_at: Date | null }[]>(
+        `SELECT archived_at FROM selection_criteria WHERE criterion_id = $1 FOR SHARE`,
+        [criterionId],
+      );
+      if (!locked || locked.archived_at) {
+        throw new NotFoundException('Criterio no encontrado o archivado');
+      }
       const [current] = await m.query<
         { status: OverrideStatus; version: number }[]
       >(

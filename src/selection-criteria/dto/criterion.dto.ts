@@ -164,7 +164,7 @@ export class SetOverrideDto {
     enum: ['cumple', 'parcial', 'no_cumple', 'no_aplica'],
     nullable: true,
   })
-  @IsOptional()
+  // Obligatorio: `null` es explícito (volver a automático); sin el campo → 400.
   @IsIn(['cumple', 'parcial', 'no_cumple', 'no_aplica', null])
   status: 'cumple' | 'parcial' | 'no_cumple' | 'no_aplica' | null;
 
