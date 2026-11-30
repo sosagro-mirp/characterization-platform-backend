@@ -9,6 +9,7 @@ import {
   Post,
   Put,
   Query,
+  Req,
   StreamableFile,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -53,14 +54,28 @@ export class SelectionCriteriaController {
     summary:
       'Matriz finca × criterio con automático, ajuste, efectivo y resumen por fase',
   })
-  getMatrix() {
-    return this.matrix.matrix();
+  async getMatrix(@Req() req: { apiKey?: unknown }) {
+    const m = await this.matrix.matrix();
+    return req.apiKey ? this.matrix.redactSensitive(m) : m;
   }
 
   @Get('matrix/:farmId')
   @ApiOperation({ summary: 'Matriz de una finca, con detalle por condición' })
-  getFarmMatrix(@Param('farmId', new ParseUUIDPipe()) farmId: string) {
-    return this.matrix.farm(farmId);
+  async getFarmMatrix(
+    @Param('farmId', new ParseUUIDPipe()) farmId: string,
+    @Req() req: { apiKey?: unknown },
+  ) {
+    const m = await this.matrix.farm(farmId);
+    return req.apiKey ? this.matrix.redactSensitive(m) : m;
+  }
+
+  @Get('fields')
+  @ApiOperation({
+    summary:
+      'Campos de la ficha que un criterio puede evaluar, con operadores y valores',
+  })
+  fields() {
+    return this.criteria.fields();
   }
 
   @Get('overrides/:farmId/history')

@@ -18,12 +18,29 @@ import type {
 } from './dto/criterion.dto';
 import type {
   ConditionQuantifier,
+  ConditionSource,
   CriterionCombination,
   CriterionKind,
   CriterionPhase,
   CriterionWeight,
 } from './entities/selection-criterion.entity';
+import {
+  RECORD_FIELDS,
+  operatorsForField,
+  recordFieldDef,
+} from './record-fields';
+import type { RecordFieldCatalog } from './record-fields';
 import { resolveUserName } from './user-name';
+
+/** Tabla y columnas de cada catálogo de la ficha (spec 115). */
+export const CATALOG_TABLES: Record<
+  RecordFieldCatalog,
+  { table: string; id: string }
+> = {
+  department: { table: 'departments', id: 'department_id' },
+  town: { table: 'towns', id: 'town_id' },
+  crop: { table: 'types_of_crops', id: 'crop_id' },
+};
 
 // Spec 113 — catálogo de criterios: definición, validación por tipo de
 // pregunta, versiones con revisión inalterable, archivar y restaurar. No hay
@@ -62,6 +79,13 @@ export interface OptionRef {
 
 export interface ConditionView {
   conditionId: string;
+  /** Spec 115: `question` (respuestas) o `field` (ficha). */
+  source: ConditionSource;
+  field: string | null;
+  fieldLabel: string | null;
+  catalogIds: string[];
+  /** Valores de catálogo que todavía existen. */
+  catalogValues: { id: string; name: string }[];
   operator: string;
   optionIds: string[];
   unitOptionIds: string[];
@@ -99,7 +123,7 @@ export interface CriterionView {
   departments: { departmentId: string; name: string }[];
   cropIds: string[];
   crops: { cropId: string; name: string }[];
-  /** Alguna de sus preguntas es sensible (D113-6). */
+  /** Alguna de sus preguntas es sensible, o usa un campo personal de la ficha (D113-6, D115-6). */
   isSensitive: boolean;
   warnings: string[];
   conditions: ConditionView[];
@@ -113,6 +137,9 @@ export interface RevisionView {
 }
 
 interface NormalizedCondition {
+  source: ConditionSource;
+  field: string | null;
+  catalogIds: string[];
   questionIds: string[];
   operator: string;
   optionIds: string[];
@@ -154,6 +181,50 @@ export class SelectionCriteriaService {
     });
     if (!view) throw new NotFoundException('Criterio no encontrado');
     return view;
+  }
+
+  /** Spec 115: catálogo de campos de la ficha con operadores y valores. */
+  async fields(): Promise<
+    {
+      field: string;
+      label: string;
+      level: 'farm' | 'farmer';
+      type: string;
+      unit: string | null;
+      operators: string[];
+      isSensitive: boolean;
+      values: { id: string; name: string; group: string | null }[] | null;
+    }[]
+  > {
+    const q = <T>(sql: string) => this.dataSource.query<T[]>(sql);
+    const [departments, towns, crops] = await Promise.all([
+      q<{ id: string; name: string }>(
+        `SELECT department_id AS id, name FROM departments ORDER BY name`,
+      ),
+      q<{ id: string; name: string; group: string }>(
+        `SELECT t.town_id AS id, t.name, d.name AS "group"
+           FROM towns t JOIN departments d ON d.department_id = t.department_id
+          ORDER BY d.name, t.name`,
+      ),
+      q<{ id: string; name: string }>(
+        `SELECT crop_id AS id, name FROM types_of_crops ORDER BY name`,
+      ),
+    ]);
+    const values = {
+      department: departments.map((d) => ({ ...d, group: null })),
+      town: towns,
+      crop: crops.map((c) => ({ ...c, group: null })),
+    };
+    return RECORD_FIELDS.map((f) => ({
+      field: f.field,
+      label: f.label,
+      level: f.level,
+      type: f.type,
+      unit: f.unit,
+      operators: operatorsForField(f.field),
+      isSensitive: f.isSensitive,
+      values: f.catalog ? values[f.catalog] : null,
+    }));
   }
 
   async revisions(criterionId: string): Promise<RevisionView[]> {
@@ -229,6 +300,9 @@ export class SelectionCriteriaService {
       q<{
         condition_id: string;
         criterion_id: string;
+        source: ConditionSource;
+        field: string | null;
+        catalog_ids: string[];
         operator: string;
         option_ids: string[];
         unit_option_ids: string[];
@@ -237,7 +311,8 @@ export class SelectionCriteriaService {
         quantifier: ConditionQuantifier;
         sort_order: number;
       }>(
-        `SELECT condition_id, criterion_id, operator, option_ids, unit_option_ids,
+        `SELECT condition_id, criterion_id, source, field, catalog_ids,
+                operator, option_ids, unit_option_ids,
                 value, value_to, quantifier, sort_order
            FROM selection_criterion_conditions
           WHERE criterion_id = ANY($1::uuid[])
@@ -288,6 +363,27 @@ export class SelectionCriteriaService {
         [ids],
       ),
     ]);
+
+    // Valores de catálogo de las condiciones de campo (spec 115).
+    const catalogName = new Map<string, string>();
+    for (const catalog of Object.keys(CATALOG_TABLES) as RecordFieldCatalog[]) {
+      const wanted = uniq(
+        conditions
+          .filter(
+            (c) =>
+              c.source === 'field' &&
+              recordFieldDef(c.field ?? '')?.catalog === catalog,
+          )
+          .flatMap((c) => c.catalog_ids),
+      );
+      if (wanted.length === 0) continue;
+      const { table, id } = CATALOG_TABLES[catalog];
+      const found = await q<{ id: string; name: string }>(
+        `SELECT ${id} AS id, name FROM ${table} WHERE ${id} = ANY($1::uuid[])`,
+        [wanted],
+      );
+      for (const f of found) catalogName.set(f.id, f.name);
+    }
 
     const optionIds = uniq(
       conditions.flatMap((c) => [...c.option_ids, ...c.unit_option_ids]),
@@ -353,8 +449,20 @@ export class SelectionCriteriaService {
           else if (archivedOptions.has(id)) warnings.add('opcion_archivada');
           return o ? [o] : [];
         });
+      const def = c.source === 'field' ? recordFieldDef(c.field ?? '') : null;
+      const catalogValues = c.catalog_ids.flatMap((id) =>
+        catalogName.has(id) ? [{ id, name: catalogName.get(id)! }] : [],
+      );
+      if (c.source === 'field' && catalogValues.length < c.catalog_ids.length) {
+        warnings.add('valor_inexistente');
+      }
       const view: ConditionView = {
         conditionId: c.condition_id,
+        source: c.source,
+        field: c.field,
+        fieldLabel: def?.label ?? null,
+        catalogIds: c.catalog_ids,
+        catalogValues,
         operator: c.operator,
         optionIds: c.option_ids,
         unitOptionIds: c.unit_option_ids,
@@ -362,7 +470,7 @@ export class SelectionCriteriaService {
         valueTo: c.value_to,
         quantifier: c.quantifier,
         sortOrder: c.sort_order,
-        questionType: qs[0]?.typeName ?? 'unknown',
+        questionType: def ? def.type : (qs[0]?.typeName ?? 'unknown'),
         questions: qs,
         options: resolve(c.option_ids),
         unitOptions: resolve(c.unit_option_ids),
@@ -409,7 +517,11 @@ export class SelectionCriteriaService {
         })),
         cropIds: cs.map((c) => c.crop_id),
         crops: cs.map((c) => ({ cropId: c.crop_id, name: c.name })),
-        isSensitive: conds.some((c) => c.questions.some((x) => x.isSensitive)),
+        isSensitive: conds.some(
+          (c) =>
+            c.questions.some((x) => x.isSensitive) ||
+            (c.field !== null && !!recordFieldDef(c.field)?.isSensitive),
+        ),
         warnings: uniq(conds.flatMap((c) => c.warnings)),
         conditions: conds,
       };
@@ -468,7 +580,16 @@ export class SelectionCriteriaService {
          FROM selection_criterion_conditions WHERE criterion_id = $1`,
       [criterionId],
     );
-    const def = await this.validate(dto, new Set(previous.map((r) => r.id)));
+    const previousCatalog = await this.dataSource.query<{ id: string }[]>(
+      `SELECT DISTINCT unnest(catalog_ids) AS id
+         FROM selection_criterion_conditions WHERE criterion_id = $1`,
+      [criterionId],
+    );
+    const def = await this.validate(
+      dto,
+      new Set(previous.map((r) => r.id)),
+      new Set(previousCatalog.map((r) => r.id)),
+    );
     const userName = await resolveUserName(this.dataSource, actor.userId);
     await this.dataSource.transaction(async (m) => {
       const version = await this.lockVersion(m, criterionId);
@@ -612,9 +733,9 @@ export class SelectionCriteriaService {
     for (const [i, c] of def.conditions.entries()) {
       const [row] = await m.query<{ condition_id: string }[]>(
         `INSERT INTO selection_criterion_conditions
-           (criterion_id, operator, option_ids, unit_option_ids, value, value_to,
-            quantifier, sort_order)
-         VALUES ($1, $2, $3::uuid[], $4::uuid[], $5, $6, $7, $8)
+           (criterion_id, source, field, catalog_ids, operator, option_ids,
+            unit_option_ids, value, value_to, quantifier, sort_order)
+         VALUES ($1, $9, $10, $11::uuid[], $2, $3::uuid[], $4::uuid[], $5, $6, $7, $8)
          RETURNING condition_id`,
         [
           criterionId,
@@ -625,8 +746,12 @@ export class SelectionCriteriaService {
           c.valueTo,
           c.quantifier,
           i + 1,
+          c.source,
+          c.field,
+          c.catalogIds,
         ],
       );
+      if (c.source === 'field') continue;
       await m.query(
         `INSERT INTO selection_criterion_condition_questions
            (condition_id, question_id, sort_order)
@@ -674,6 +799,9 @@ export class SelectionCriteriaService {
     );
     const conditions = await m.query<
       {
+        source: string;
+        field: string | null;
+        catalog_ids: string[];
         operator: string;
         option_ids: string[];
         unit_option_ids: string[];
@@ -683,7 +811,7 @@ export class SelectionCriteriaService {
         question_ids: string[];
       }[]
     >(
-      `SELECT c.operator, c.option_ids, c.unit_option_ids, c.value, c.value_to,
+      `SELECT c.source, c.field, c.catalog_ids, c.operator, c.option_ids, c.unit_option_ids, c.value, c.value_to,
               c.quantifier,
               (SELECT array_agg(cq.question_id ORDER BY cq.sort_order)
                  FROM selection_criterion_condition_questions cq
@@ -706,6 +834,9 @@ export class SelectionCriteriaService {
       departmentIds: scope[0].department_ids,
       cropIds: scope[0].crop_ids,
       conditions: conditions.map((x) => ({
+        source: x.source,
+        field: x.field,
+        catalogIds: x.catalog_ids,
         questionIds: x.question_ids ?? [],
         operator: x.operator,
         optionIds: x.option_ids,
@@ -731,10 +862,84 @@ export class SelectionCriteriaService {
 
   // ── Validación ───────────────────────────────────────────────────────────
 
+  /** Condición sobre un campo de la ficha (spec 115): lista cerrada, sin preguntas. */
+  private validateFieldCondition(
+    c: CriterionConditionDto,
+    label: string,
+    existingCatalog: Set<string>,
+    keptCatalogIds: Set<string>,
+  ): NormalizedCondition {
+    const bad = (message: string) => new BadRequestException(message);
+    const def = c.field ? recordFieldDef(c.field) : undefined;
+    if (!c.field) throw bad(`${label}: elige el campo de la ficha.`);
+    if (!def) throw bad(`${label}: el campo «${c.field}» no existe.`);
+    if (!operatorsForField(def.field).includes(c.operator)) {
+      throw bad(
+        `${label}: el operador «${c.operator}» no aplica al campo «${def.label}».`,
+      );
+    }
+    if (
+      (c.questionIds ?? []).length > 0 ||
+      (c.optionIds ?? []).length > 0 ||
+      (c.unitOptionIds ?? []).length > 0
+    ) {
+      throw bad(
+        `${label}: una condición de campo no lleva preguntas, opciones ni unidades.`,
+      );
+    }
+    const base = {
+      source: 'field' as const,
+      field: def.field,
+      questionIds: [] as string[],
+      operator: c.operator,
+      optionIds: [] as string[],
+      unitOptionIds: [] as string[],
+      // A nivel finca la condición tiene una sola unidad: `any` (D115-2).
+      quantifier:
+        def.level === 'farm' ? ('any' as const) : (c.quantifier ?? 'any'),
+    };
+    if (def.catalog) {
+      const wanted = uniq(c.catalogIds ?? []);
+      if (wanted.length === 0) throw bad(`${label}: elige al menos un valor.`);
+      const kept: string[] = [];
+      for (const id of wanted) {
+        if (existingCatalog.has(id)) kept.push(id);
+        // Un valor que el criterio ya usaba y dejó de existir se descarta.
+        else if (!keptCatalogIds.has(id)) {
+          throw bad(`${label}: algún valor no existe en el catálogo.`);
+        }
+      }
+      if (kept.length === 0) throw bad(`${label}: elige al menos un valor.`);
+      return { ...base, catalogIds: kept, value: null, valueTo: null };
+    }
+    if ((c.catalogIds ?? []).length > 0) {
+      throw bad(
+        `${label}: el campo «${def.label}» no usa valores de catálogo.`,
+      );
+    }
+    if (typeof c.value !== 'number' || !Number.isFinite(c.value)) {
+      throw bad(`${label}: falta el valor numérico.`);
+    }
+    let valueTo: number | null = null;
+    if (c.operator === 'between') {
+      if (typeof c.valueTo !== 'number' || !Number.isFinite(c.valueTo)) {
+        throw bad(`${label}: «entre» necesita el valor final.`);
+      }
+      if (c.value > c.valueTo) {
+        throw bad(
+          `${label}: en «entre», el valor inicial debe ser ≤ al final.`,
+        );
+      }
+      valueTo = c.valueTo;
+    }
+    return { ...base, catalogIds: [], value: c.value, valueTo };
+  }
+
   /** Reglas de "Operadores por tipo de pregunta" (C03). Lanza 400 con el motivo. */
   private async validate(
     dto: CriterionDefinitionDto,
     keptOptionIds: Set<string> = new Set(),
+    keptCatalogIds: Set<string> = new Set(),
   ): Promise<NormalizedDefinition> {
     const bad = (message: string) => new BadRequestException(message);
     if (dto.kind === 'exclusion' && dto.weight === 'desirable') {
@@ -761,7 +966,11 @@ export class SelectionCriteriaService {
         throw bad('Algún cultivo no existe.');
     }
 
-    const questionIds = uniq(dto.conditions.flatMap((c) => c.questionIds));
+    const questionIds = uniq(
+      dto.conditions.flatMap((c) =>
+        (c.source ?? 'question') === 'question' ? (c.questionIds ?? []) : [],
+      ),
+    );
     const questions = await this.dataSource.query<
       {
         question_id: string;
@@ -787,9 +996,48 @@ export class SelectionCriteriaService {
     );
     const byId = new Map(questions.map((q) => [q.question_id, q]));
 
+    // Existencia de los valores de catálogo de las condiciones de campo.
+    const existingCatalog = new Set<string>();
+    for (const catalog of Object.keys(CATALOG_TABLES) as RecordFieldCatalog[]) {
+      const wanted = uniq(
+        dto.conditions.flatMap((c) =>
+          c.source === 'field' &&
+          recordFieldDef(c.field ?? '')?.catalog === catalog
+            ? (c.catalogIds ?? [])
+            : [],
+        ),
+      );
+      if (wanted.length === 0) continue;
+      const { table, id } = CATALOG_TABLES[catalog];
+      const found = await this.dataSource.query<{ id: string }[]>(
+        `SELECT ${id} AS id FROM ${table} WHERE ${id} = ANY($1::uuid[])`,
+        [wanted],
+      );
+      for (const f of found) existingCatalog.add(f.id);
+    }
+
     const conditions = dto.conditions.map((c: CriterionConditionDto, i) => {
       const label = `Condición ${i + 1}`;
-      const ids = uniq(c.questionIds);
+      if (c.source === 'field') {
+        return this.validateFieldCondition(
+          c,
+          label,
+          existingCatalog,
+          keptCatalogIds,
+        );
+      }
+      if (c.field != null) {
+        throw bad(`${label}: una condición de preguntas no lleva campo.`);
+      }
+      if ((c.catalogIds ?? []).length > 0) {
+        throw bad(
+          `${label}: una condición de preguntas no lleva valores de catálogo.`,
+        );
+      }
+      if ((c.questionIds ?? []).length === 0) {
+        throw bad(`${label}: elige al menos una pregunta.`);
+      }
+      const ids = uniq(c.questionIds ?? []);
       const qs = ids.map((id) => byId.get(id));
       if (qs.some((x) => !x)) throw bad(`${label}: alguna pregunta no existe.`);
       const types = uniq(qs.map((x) => x!.type_name));
@@ -860,6 +1108,9 @@ export class SelectionCriteriaService {
       }
 
       return {
+        source: 'question' as const,
+        field: null,
+        catalogIds: [],
         questionIds: ids,
         operator: c.operator,
         optionIds,
