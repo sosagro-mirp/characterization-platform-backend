@@ -849,9 +849,7 @@ export class SelectionCriteriaService {
         if (type === 'numeric_with_unit') {
           unitOptionIds = uniq(c.unitOptionIds ?? []);
           if (unitOptionIds.length === 0) {
-            throw bad(
-              `${label}: elige la unidad (sin conversión de unidades).`,
-            );
+            throw bad(`${label}: elige la unidad aceptada.`);
           }
           if (unitOptionIds.some((o) => !ownOptions.has(o))) {
             throw bad(
