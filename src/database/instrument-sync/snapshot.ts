@@ -1,9 +1,15 @@
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { InstrumentManifest } from './types';
 import { buildPlan } from './plan';
 import { applyPlan } from './apply';
 import { exportManifest } from './export';
 import { CampaignSnapshotCampaign, insertCampaigns } from './campaigns';
+import {
+  assertCriterionLinksResolvable,
+  clearCriterionLinks,
+  lockAndSaveCriterionLinks,
+  restoreCriterionLinks,
+} from './criteria-links';
 import {
   restoreDashboardSources,
   saveDashboardSources,
@@ -63,6 +69,9 @@ const PRESERVED_TABLES = [
   // Spec 108 — fuentes de los gráficos del constructor: dependen de `questions`
   // (CASCADE), se guardan antes del borrado y se restauran al final.
   'dashboard_chart_sources',
+  // Spec 113 — vínculos condición ↔ pregunta (RESTRICT): se quitan y se
+  // restauran por UUID; ver `criteria-links.ts`.
+  'selection_criterion_condition_questions',
 ];
 
 export interface SnapshotGuard {
@@ -89,13 +98,28 @@ export async function snapshot(
 
   await assertNoUnknownDependents(ds);
 
-  const savedChartSources = await saveDashboardSources(ds);
+  // Todo en una sola transacción: los vínculos de los criterios y las fuentes
+  // de gráficos solo viven en memoria entre el borrado y la restauración, así
+  // que cualquier fallo debe deshacer también el borrado.
+  await ds.transaction((manager) =>
+    replaceContent(manager, manifest, campaigns),
+  );
+}
 
-  await ds.transaction(async (manager) => {
-    for (const table of TABLES_TO_CLEAR) {
-      await manager.query(`DELETE FROM ${table}`);
-    }
-  });
+async function replaceContent(
+  manager: EntityManager,
+  manifest: InstrumentManifest,
+  campaigns: CampaignSnapshotCampaign[],
+): Promise<void> {
+  const savedCriterionLinks = await lockAndSaveCriterionLinks(manager);
+  assertCriterionLinksResolvable(savedCriterionLinks, manifest);
+
+  const savedChartSources = await saveDashboardSources(manager);
+
+  await clearCriterionLinks(manager, savedCriterionLinks);
+  for (const table of TABLES_TO_CLEAR) {
+    await manager.query(`DELETE FROM ${table}`);
+  }
 
   // Insertar en orden padre → hijo, conservando los UUID de origen. Reutiliza
   // el motor de plan/aplicación: comparar "nada" (base vacío) contra el
@@ -107,21 +131,24 @@ export async function snapshot(
     instruments: [],
   };
   const plan = buildPlan({ base: empty, desired: manifest, current: empty });
-  await applyPlan(ds, plan);
+  await applyPlan(manager, plan);
+
+  if (savedCriterionLinks.length > 0) {
+    await restoreCriterionLinks(manager, savedCriterionLinks);
+    console.log(
+      `Criterios de selección: ${savedCriterionLinks.length} vínculos con preguntas restaurados.`,
+    );
+  }
 
   // Las campañas van después de los instrumentos: `campaign_steps.instrument_id`
   // es RESTRICT y `step_conditions.condition_question_id` apunta a `questions`.
   if (campaigns.length > 0) {
-    await ds.transaction(async (manager) => {
-      await insertCampaigns(manager, campaigns);
-    });
+    await insertCampaigns(manager, campaigns);
   }
 
   // Spec 108 — restaurar las fuentes de gráficos (por UUID o por huella).
   if (savedChartSources.length > 0) {
-    const report = await ds.transaction((manager) =>
-      restoreDashboardSources(manager, savedChartSources),
-    );
+    const report = await restoreDashboardSources(manager, savedChartSources);
     console.log(
       `Fuentes de gráficos: ${report.kept} conservadas, ${report.rebuilt} reconstruidas por huella, ${report.unresolved.length} sin resolver.`,
     );
@@ -133,7 +160,7 @@ export async function snapshot(
   }
 
   // Verificación final: el destino debe coincidir con el manifiesto pedido.
-  const after = await exportManifest(ds, {
+  const after = await exportManifest(manager, {
     instrumentIds: manifest.instruments.map((i) => i.instrumentId),
   });
   const verifyPlan = buildPlan({
