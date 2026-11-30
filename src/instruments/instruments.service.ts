@@ -1,6 +1,7 @@
 import { resolveSystemField } from '../questions/system-fields/system-field-registry';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   Optional,
@@ -307,6 +308,30 @@ export class InstrumentsService {
       );
     }
 
+    // Spec 113 — preguntas usadas por criterios de selección (FK RESTRICT).
+    const criteria = await this.instrumentsRepository.manager.query<
+      { criterionId: string; name: string }[]
+    >(
+      `SELECT DISTINCT sc.criterion_id AS "criterionId", sc.name
+         FROM selection_criterion_condition_questions cq
+         JOIN questions q ON q.question_id = cq.question_id
+         JOIN sections s ON s.section_id = q.section_id
+         JOIN selection_criterion_conditions c ON c.condition_id = cq.condition_id
+         JOIN selection_criteria sc ON sc.criterion_id = c.criterion_id
+        WHERE s.instrument_id = $1
+        ORDER BY sc.name`,
+      [id],
+    );
+    if (criteria.length > 0) {
+      throw new ConflictException({
+        message:
+          'No se puede borrar: preguntas de este instrumento las usan los criterios de selección ' +
+          `${criteria.map((c) => `«${c.name}»`).join(', ')}.`,
+        instrumentId: id,
+        criteria,
+      });
+    }
+
     // Spec 85: el instrumento cae con sus secciones y preguntas, y los
     // adjuntos de esas preguntas por ON DELETE CASCADE. Sin recolectar las
     // claves antes, sus objetos quedarían huérfanos en R2.
@@ -408,6 +433,7 @@ export class InstrumentsService {
                 type: question.type,
                 isRequired: question.isRequired,
                 isSelectionCriteria: question.isSelectionCriteria,
+                isSensitive: question.isSensitive,
                 isKeyQuestion: question.isKeyQuestion,
                 order: question.order,
                 systemField: question.systemField ?? undefined,
@@ -668,6 +694,8 @@ export class InstrumentsService {
           text: question.text,
           isRequired: question.isRequired,
           isSelectionCriteria: question.isSelectionCriteria,
+          // Spec 113 — marca de dato sensible, editable desde el editor.
+          isSensitive: question.isSensitive,
           isKeyQuestion: question.isKeyQuestion,
           order: question.order,
           systemField: question.systemField ?? null,

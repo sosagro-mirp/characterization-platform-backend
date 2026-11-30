@@ -35,6 +35,7 @@ interface QuestionRow {
   is_key_question: boolean;
   is_inverted_scale: boolean;
   is_digital_demand_item: boolean;
+  is_sensitive: boolean | null;
   order: number;
   system_field: string | null;
   condition_question_id: string | null;
@@ -134,6 +135,10 @@ export async function exportManifest(
   const questionFlags = (await hasColumn(ds, 'questions', 'is_inverted_scale'))
     ? 'q.is_inverted_scale, q.is_digital_demand_item'
     : 'NULL::boolean AS is_inverted_scale, NULL::boolean AS is_digital_demand_item';
+  // Spec 113 — mismo criterio para `is_sensitive`.
+  const questionSensitive = (await hasColumn(ds, 'questions', 'is_sensitive'))
+    ? 'q.is_sensitive'
+    : 'NULL::boolean AS is_sensitive';
   const optionArchivedAt = (await hasColumn(
     ds,
     'options_question',
@@ -150,7 +155,7 @@ export async function exportManifest(
     ? await ds.query<QuestionRow[]>(
         `SELECT q.question_id, q.section_id, q.text, t.name AS type_name,
                 q.is_required, q.is_selection_criteria, q.is_key_question,
-                ${questionFlags},
+                ${questionFlags}, ${questionSensitive},
                 q."order", q.system_field, q.condition_question_id,
                 q.condition_value, ${questionArchivedAt}
          FROM questions q
@@ -233,6 +238,7 @@ export async function exportManifest(
       isKeyQuestion: row.is_key_question,
       isInvertedScale: row.is_inverted_scale ?? undefined,
       isDigitalDemandItem: row.is_digital_demand_item ?? undefined,
+      isSensitive: row.is_sensitive ?? undefined,
       order: row.order,
       systemField: row.system_field,
       conditionQuestionId: row.condition_question_id,

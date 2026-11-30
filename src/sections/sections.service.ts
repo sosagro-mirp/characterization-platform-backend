@@ -177,6 +177,30 @@ export class SectionsService {
       });
     }
 
+    // Spec 113 — una pregunta usada por un criterio de selección no se borra
+    // (FK RESTRICT): se avisa con 409 en vez de dejar caer la FK.
+    const criteria = await this.sectionsRepository.manager.query<
+      { criterionId: string; name: string }[]
+    >(
+      `SELECT DISTINCT sc.criterion_id AS "criterionId", sc.name
+         FROM selection_criterion_condition_questions cq
+         JOIN questions q ON q.question_id = cq.question_id
+         JOIN selection_criterion_conditions c ON c.condition_id = cq.condition_id
+         JOIN selection_criteria sc ON sc.criterion_id = c.criterion_id
+        WHERE q.section_id = $1
+        ORDER BY sc.name`,
+      [sectionId],
+    );
+    if (criteria.length > 0) {
+      throw new ConflictException({
+        message:
+          'No se puede borrar: preguntas de esta sección las usan los criterios de selección ' +
+          `${criteria.map((c) => `«${c.name}»`).join(', ')}.`,
+        sectionId,
+        criteria,
+      });
+    }
+
     // Spec 85: la cascada Section → Question → MediaAttachment (ON DELETE
     // CASCADE) deja objetos huérfanos en R2 si no se recolectan antes.
     const mediaKeys = await this.mediaCleanup.collectBySection(

@@ -45,6 +45,8 @@ export interface ManifestQuestion {
   /** Spec 97 — escala invertida y marca de «Demanda digital». */
   isInvertedScale?: boolean;
   isDigitalDemandItem?: boolean;
+  /** Spec 113 — dato sensible; ausente en manifiestos anteriores a la columna. */
+  isSensitive?: boolean;
   order: number;
   systemField: string | null;
   conditionQuestionId: string | null;

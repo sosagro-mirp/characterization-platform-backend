@@ -507,15 +507,38 @@ export class FarmersService {
         )
       : [];
     const decidedIds = new Set(decided.map((d) => d.farmId));
-    const farms: FarmDeletionInfo[] = farmRows.map((row) => ({
-      farmId: row.farmId,
-      name: row.name,
-      shared: row.shared,
-      willBeDeleted: !row.shared,
-      ...(decidedIds.has(row.farmId) && !row.shared
-        ? { blockedBy: 'selection' as const }
-        : {}),
-    }));
+    // Spec 113 — ni una finca con ajustes de criterios (FK RESTRICT).
+    const adjusted = farmRows.length
+      ? await this.farmersRepository.manager.query<
+          { farmId: string; n: number }[]
+        >(
+          `SELECT farm_id AS "farmId", count(*)::int AS n
+             FROM farm_criterion_override_events
+            WHERE farm_id = ANY($1::uuid[]) GROUP BY farm_id`,
+          [farmRows.map((r) => r.farmId)],
+        )
+      : [];
+    const adjustedCount = new Map(adjusted.map((a) => [a.farmId, a.n]));
+    const farms: FarmDeletionInfo[] = farmRows.map((row) => {
+      const overrides = adjustedCount.get(row.farmId) ?? 0;
+      const blockedBy = row.shared
+        ? undefined
+        : decidedIds.has(row.farmId)
+          ? ('selection' as const)
+          : overrides > 0
+            ? ('criteria' as const)
+            : undefined;
+      return {
+        farmId: row.farmId,
+        name: row.name,
+        shared: row.shared,
+        willBeDeleted: !row.shared,
+        ...(blockedBy ? { blockedBy } : {}),
+        ...(overrides > 0 && !row.shared
+          ? { criteriaOverrides: overrides }
+          : {}),
+      };
+    });
     // `farm` (contrato histórico) = la principal.
     const farmInfo: FarmerDeletionPreviewDto['farm'] =
       farms.find((f) => f.farmId === farmer.farm?.farmId) ?? farms[0] ?? null;
@@ -615,6 +638,13 @@ export class FarmersService {
       throw new ConflictException(
         `No se puede borrar: la finca ${blocked.map((f) => f.name).join(', ')} ` +
           `tiene decisiones de selección (spec 99).`,
+      );
+    }
+    const adjustedFarms = farms.filter((f) => (f.criteriaOverrides ?? 0) > 0);
+    if (adjustedFarms.length) {
+      throw new ConflictException(
+        `No se puede borrar: la finca ${adjustedFarms.map((f) => f.name).join(', ')} ` +
+          `tiene ajustes manuales de criterios de selección (spec 113).`,
       );
     }
     const farmsToDelete = farms.filter((f) => f.willBeDeleted);

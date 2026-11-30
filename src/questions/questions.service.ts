@@ -56,6 +56,9 @@ export interface SearchQuestionsItem {
   instrumentId: string;
   instrumentName: string;
   instrumentCode: string | null;
+  /** Spec 113 — para destacarla en el selector de preguntas de criterios. */
+  isSelectionCriteria: boolean;
+  isSensitive: boolean;
   /** Respuestas que ya tiene la pregunta — decide archivar vs. borrar. */
   responseCount: number;
 }
@@ -156,6 +159,8 @@ export class QuestionsService {
         'instrument.instrumentId AS "instrumentId"',
         'instrument.name AS "instrumentName"',
         'instrument.code AS "instrumentCode"',
+        'question.isSelectionCriteria AS "isSelectionCriteria"',
+        'question.isSensitive AS "isSensitive"',
       ])
       .addSelect('COUNT(response.responseId)', 'responseCount')
       .where(`${NORMALIZE('question.text')} LIKE ${NORMALIZE(':needle')}`, {
@@ -171,6 +176,8 @@ export class QuestionsService {
       .addGroupBy('instrument.instrumentId')
       .addGroupBy('instrument.name')
       .addGroupBy('instrument.code')
+      .addGroupBy('question.isSelectionCriteria')
+      .addGroupBy('question.isSensitive')
       .orderBy('instrument.name', 'ASC')
       .addOrderBy('section.order', 'ASC')
       .addOrderBy('question.order', 'ASC');
@@ -224,6 +231,42 @@ export class QuestionsService {
       dependentQuestions: dependentQuestions.map((q) => q.questionId),
       stepConditions,
     };
+  }
+
+  /**
+   * Spec 113 — criterios de selección (también archivados: la FK es RESTRICT)
+   * que usan esta pregunta. Bloquea borrarla y cambiarle el tipo, no
+   * archivarla: una pregunta archivada se sigue evaluando, con aviso. Por eso
+   * no va en `findActiveDependents`, que también bloquea el archivado.
+   */
+  private async findCriteriaUsing(
+    questionId: string,
+  ): Promise<{ criterionId: string; name: string }[]> {
+    return this.questionsRepository.manager.query<
+      { criterionId: string; name: string }[]
+    >(
+      `SELECT DISTINCT sc.criterion_id AS "criterionId", sc.name
+         FROM selection_criterion_condition_questions cq
+         JOIN selection_criterion_conditions c ON c.condition_id = cq.condition_id
+         JOIN selection_criteria sc ON sc.criterion_id = c.criterion_id
+        WHERE cq.question_id = $1
+        ORDER BY sc.name`,
+      [questionId],
+    );
+  }
+
+  private criteriaConflict(
+    questionId: string,
+    criteria: { criterionId: string; name: string }[],
+    action: string,
+  ): ConflictException {
+    return new ConflictException({
+      message:
+        `No se puede ${action}: la usan los criterios de selección ` +
+        `${criteria.map((c) => `«${c.name}»`).join(', ')}.`,
+      questionId,
+      criteria,
+    });
   }
 
   /**
@@ -451,6 +494,14 @@ export class QuestionsService {
       // no puede cambiar de tipo (una respuesta de selección y una de sí/no
       // guardan cosas distintas). Se crea una pregunta nueva y se archiva la
       // vieja.
+      const criteria = await this.findCriteriaUsing(questionId);
+      if (criteria.length > 0) {
+        throw this.criteriaConflict(
+          questionId,
+          criteria,
+          'cambiar el tipo de esta pregunta',
+        );
+      }
       const responseCount = await this.countResponses(questionId);
       if (responseCount > 0) {
         throw new ConflictException({
@@ -610,6 +661,11 @@ export class QuestionsService {
         dependentQuestions,
         stepConditions,
       });
+    }
+
+    const criteria = await this.findCriteriaUsing(questionId);
+    if (criteria.length > 0) {
+      throw this.criteriaConflict(questionId, criteria, 'borrar esta pregunta');
     }
 
     // Spec 85: un adjunto existe desde `presigned-url`, antes de cualquier

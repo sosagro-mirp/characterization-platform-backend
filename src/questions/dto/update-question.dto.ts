@@ -34,6 +34,12 @@ export class UpdateQuestionDto {
   @IsBoolean()
   isSelectionCriteria?: boolean;
 
+  /** Spec 113 (D113-6) — dato sensible: el MCP solo da conteos de sus criterios. */
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  isSensitive?: boolean;
+
   @ApiPropertyOptional({ example: false })
   @IsOptional()
   @IsBoolean()
