@@ -14,7 +14,12 @@ import {
 export const CRITERION_PHASES = ['preselection', 'selection'] as const;
 export const CRITERION_KINDS = ['inclusion', 'exclusion'] as const;
 export const CRITERION_WEIGHTS = ['mandatory', 'desirable'] as const;
-export const CRITERION_COMBINATIONS = ['all', 'any'] as const;
+export const CRITERION_COMBINATIONS = [
+  'all',
+  'any',
+  'any_known',
+  'fallback',
+] as const;
 export const CONDITION_QUANTIFIERS = ['any', 'all'] as const;
 
 export type CriterionPhase = (typeof CRITERION_PHASES)[number];

@@ -8,11 +8,16 @@
  * cultivo), o `null` si la unidad no la tiene. Eso es del cargador
  * (`criteria-matrix.service.ts`).
  *
- * Lógica de tres valores (Kleene): lo desconocido nunca se convierte en falso.
+ * Lógica de tres valores (Kleene) en `all` y `any`: lo desconocido no se
+ * convierte en falso. Los modos `any_known` y `fallback` (spec 114) sí
+ * ignoran o saltan lo desconocido, a pedido del criterio.
  */
+
+import { unitFactor } from './unit-table';
 
 export type Tri = 'cumple' | 'no_cumple' | 'sin_informacion' | 'no_aplica';
 export type CriterionStatus = Tri | 'parcial';
+export type CriterionCombinationMode = 'all' | 'any' | 'any_known' | 'fallback';
 
 export const CRITERION_STATUSES: CriterionStatus[] = [
   'cumple',
@@ -26,6 +31,8 @@ export interface Answer {
   optionIds?: string[];
   numericValue?: number | null;
   unitOptionId?: string | null;
+  /** Texto de la unidad respondida (spec 114, conversión). */
+  unitText?: string | null;
   booleanValue?: boolean | null;
   textValue?: string | null;
   attachmentCount?: number;
@@ -37,6 +44,8 @@ export interface EvalCondition {
   operator: string;
   optionIds?: string[];
   unitOptionIds?: string[];
+  /** Textos de las unidades aceptadas, en el orden de `unitOptionIds`. */
+  unitTexts?: string[];
   value?: number | null;
   valueTo?: number | null;
   quantifier: 'any' | 'all';
@@ -52,7 +61,7 @@ export interface EvalCriterion {
   phase: 'preselection' | 'selection';
   kind: 'inclusion' | 'exclusion';
   weight: 'mandatory' | 'desirable';
-  combination: 'all' | 'any';
+  combination: CriterionCombinationMode;
   departmentIds: string[];
   cropIds: string[];
   conditions: EvalCondition[];
@@ -156,32 +165,71 @@ function evaluateAnswer(
     if (n === null || n === undefined || Number.isNaN(n)) {
       return 'sin_informacion';
     }
+    let converted = false;
+    let value = n;
     if (c.questionType === 'numeric_with_unit') {
-      const units = c.unitOptionIds ?? [];
+      const accepted = c.unitOptionIds ?? [];
+      if (accepted.length === 0) {
+        // La condición tenía unidades y ninguna existe ya.
+        warnings.add('unidad_distinta');
+        return 'sin_informacion';
+      }
       if (!a.unitOptionId) {
         warnings.add('sin_unidad');
         return 'sin_informacion';
       }
-      // D113-9: sin conversión de unidades en v1.
-      if (units.length > 0 && !units.includes(a.unitOptionId)) {
-        warnings.add('unidad_distinta');
-        return 'sin_informacion';
+      if (!accepted.includes(a.unitOptionId)) {
+        const from = a.unitText ? unitFactor(a.unitText) : null;
+        const refs = (c.unitTexts ?? []).map((t) => unitFactor(t));
+        if (!from || refs.every((r) => r === null)) {
+          warnings.add('unidad_distinta');
+          return 'sin_informacion';
+        }
+        const ref = refs[0];
+        if (
+          refs.length < accepted.length ||
+          refs.some(
+            (r) =>
+              r === null ||
+              ref === null ||
+              r.dimension !== ref.dimension ||
+              r.factor !== ref.factor,
+          )
+        ) {
+          warnings.add('unidad_ambigua');
+          return 'sin_informacion';
+        }
+        if (from.dimension !== ref!.dimension) {
+          warnings.add('unidad_distinta');
+          return 'sin_informacion';
+        }
+        if (from.factor !== ref!.factor) {
+          value = (n * from.factor) / ref!.factor;
+          converted = true;
+          warnings.add('unidad_convertida');
+        }
       }
     }
     const v = c.value ?? 0;
+    const to = c.valueTo ?? v;
+    // Tolerancia relativa solo tras convertir (10 000 m² son exactamente 1 ha).
+    const near = (x: number, y: number) =>
+      converted && Math.abs(x - y) <= 1e-9 * Math.max(Math.abs(x), Math.abs(y));
     switch (c.operator) {
       case 'gt':
-        return verdict(n > v);
+        return verdict(value > v && !near(value, v));
       case 'gte':
-        return verdict(n >= v);
+        return verdict(value >= v || near(value, v));
       case 'lt':
-        return verdict(n < v);
+        return verdict(value < v && !near(value, v));
       case 'lte':
-        return verdict(n <= v);
+        return verdict(value <= v || near(value, v));
       case 'eq':
-        return verdict(n === v);
+        return verdict(value === v || near(value, v));
       case 'between':
-        return verdict(n >= v && n <= (c.valueTo ?? v));
+        return verdict(
+          (value >= v || near(value, v)) && (value <= to || near(value, to)),
+        );
     }
   }
 
@@ -223,14 +271,22 @@ export function evaluateCondition(
 }
 
 export function combineConditions(
-  combination: 'all' | 'any',
+  combination: CriterionCombinationMode,
   results: Tri[],
 ): CriterionStatus {
   const applicable = results.filter((r) => r !== 'no_aplica');
   const n = applicable.length;
   if (n === 0) return 'no_aplica';
+  if (combination === 'fallback') {
+    return applicable.find((r) => r !== 'sin_informacion') ?? 'sin_informacion';
+  }
   const c = applicable.filter((r) => r === 'cumple').length;
   const u = applicable.filter((r) => r === 'sin_informacion').length;
+  if (combination === 'any_known') {
+    if (c > 0) return 'cumple';
+    if (n - u > 0) return 'no_cumple';
+    return 'sin_informacion';
+  }
   if (combination === 'any') {
     if (c > 0) return 'cumple';
     if (u > 0) return 'sin_informacion';
@@ -281,12 +337,17 @@ export function evaluateCriterion(
     conditionId: c.conditionId,
     ...evaluateCondition(c, unitsByCondition[c.conditionId] ?? []),
   }));
+  const status = combineConditions(
+    criterion.combination,
+    conditions.map((c) => c.result),
+  );
   return {
-    status: combineConditions(
-      criterion.combination,
-      conditions.map((c) => c.result),
-    ),
-    incomplete: conditions.some((c) => c.result === 'sin_informacion'),
+    status,
+    // En `fallback` una fuente de respaldo sin dato no deja incompleta a la finca.
+    incomplete:
+      criterion.combination === 'fallback'
+        ? status === 'sin_informacion'
+        : conditions.some((c) => c.result === 'sin_informacion'),
     warnings: [],
     conditions,
   };
