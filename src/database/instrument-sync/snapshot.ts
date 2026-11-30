@@ -5,6 +5,12 @@ import { applyPlan } from './apply';
 import { exportManifest } from './export';
 import { CampaignSnapshotCampaign, insertCampaigns } from './campaigns';
 import {
+  assertCriterionLinksResolvable,
+  clearCriterionLinks,
+  restoreCriterionLinks,
+  saveCriterionLinks,
+} from './criteria-links';
+import {
   restoreDashboardSources,
   saveDashboardSources,
 } from './dashboard-sources';
@@ -63,6 +69,9 @@ const PRESERVED_TABLES = [
   // Spec 108 — fuentes de los gráficos del constructor: dependen de `questions`
   // (CASCADE), se guardan antes del borrado y se restauran al final.
   'dashboard_chart_sources',
+  // Spec 113 — vínculos condición ↔ pregunta (RESTRICT): se quitan y se
+  // restauran por UUID; ver `criteria-links.ts`.
+  'selection_criterion_condition_questions',
 ];
 
 export interface SnapshotGuard {
@@ -89,9 +98,13 @@ export async function snapshot(
 
   await assertNoUnknownDependents(ds);
 
+  const savedCriterionLinks = await saveCriterionLinks(ds);
+  assertCriterionLinksResolvable(savedCriterionLinks, manifest);
+
   const savedChartSources = await saveDashboardSources(ds);
 
   await ds.transaction(async (manager) => {
+    await clearCriterionLinks(manager, savedCriterionLinks);
     for (const table of TABLES_TO_CLEAR) {
       await manager.query(`DELETE FROM ${table}`);
     }
@@ -108,6 +121,12 @@ export async function snapshot(
   };
   const plan = buildPlan({ base: empty, desired: manifest, current: empty });
   await applyPlan(ds, plan);
+
+  if (savedCriterionLinks.length > 0) {
+    await ds.transaction((manager) =>
+      restoreCriterionLinks(manager, savedCriterionLinks),
+    );
+  }
 
   // Las campañas van después de los instrumentos: `campaign_steps.instrument_id`
   // es RESTRICT y `step_conditions.condition_question_id` apunta a `questions`.
