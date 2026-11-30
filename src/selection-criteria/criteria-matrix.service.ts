@@ -396,7 +396,10 @@ export class CriteriaMatrixService {
         warnings: [
           ...new Set([
             ...c.warnings,
-            ...(extraWarnings.get(c.conditionId) ?? []),
+            // Fuera de ámbito no se evaluó ninguna unidad: sin avisos de resolución.
+            ...(extraWarnings.get(c.conditionId) ?? []).filter(
+              (w) => !scoped || (w !== 'misma_visita' && w !== 'inferido'),
+            ),
           ]),
         ],
         surveyIds: [
@@ -466,7 +469,7 @@ export class CriteriaMatrixService {
           surveyDate: survey?.createdAt ?? null,
           value: answer ? this.display(answer, condition, ctx) : null,
           result: unitResult,
-          ...(survey && answer && isInferred(survey) ? { inferred: true } : {}),
+          ...(survey && isInferred(survey) ? { inferred: true } : {}),
           ...(picked?.sameVisit ? { sameVisit: true } : {}),
         } satisfies UnitDetail,
       };
