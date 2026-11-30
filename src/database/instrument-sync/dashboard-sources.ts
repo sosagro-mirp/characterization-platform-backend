@@ -1,4 +1,5 @@
-import { DataSource, EntityManager } from 'typeorm';
+import { EntityManager } from 'typeorm';
+import type { Queryable } from './metadata';
 
 /**
  * Spec 108 (R4) — `dashboard_chart_sources.question_id` es CASCADE hacia
@@ -26,7 +27,7 @@ export interface DashboardSourcesRestoreReport {
 }
 
 export async function saveDashboardSources(
-  ds: DataSource,
+  ds: Queryable,
 ): Promise<SavedChartSource[]> {
   const exists = await ds.query<{ t: string | null }[]>(
     `SELECT to_regclass('public.dashboard_chart_sources') AS t`,

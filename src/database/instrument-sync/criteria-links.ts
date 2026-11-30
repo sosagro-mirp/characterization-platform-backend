@@ -1,4 +1,4 @@
-import { DataSource, EntityManager } from 'typeorm';
+import { EntityManager } from 'typeorm';
 import { InstrumentManifest } from './types';
 
 /**
@@ -15,14 +15,19 @@ export interface SavedCriterionLink {
   option_ids: string[];
 }
 
-export async function saveCriterionLinks(
-  ds: DataSource,
+/** Bloquea la edición de criterios hasta el fin de la transacción y los lee. */
+export async function lockAndSaveCriterionLinks(
+  manager: EntityManager,
 ): Promise<SavedCriterionLink[]> {
-  const exists = await ds.query<{ t: string | null }[]>(
+  const exists = await manager.query<{ t: string | null }[]>(
     `SELECT to_regclass('public.selection_criterion_condition_questions') AS t`,
   );
   if (!exists[0]?.t) return [];
-  return ds.query<SavedCriterionLink[]>(
+  await manager.query(
+    `LOCK TABLE selection_criteria, selection_criterion_conditions,
+       selection_criterion_condition_questions IN SHARE ROW EXCLUSIVE MODE`,
+  );
+  return manager.query<SavedCriterionLink[]>(
     `SELECT l.condition_id, l.question_id, l.sort_order,
             c.name AS criterion_name,
             k.option_ids || k.unit_option_ids AS option_ids
@@ -41,19 +46,32 @@ export function assertCriterionLinksResolvable(
   manifest: InstrumentManifest,
 ): void {
   const questions = new Set<string>();
-  const options = new Set<string>();
+  /** Opción → pregunta a la que pertenece en el manifiesto. */
+  const optionQuestion = new Map<string, string>();
   for (const instrument of manifest.instruments) {
     for (const section of instrument.sections) {
       for (const question of section.questions) {
         questions.add(question.questionId);
-        for (const option of question.options) options.add(option.optionId);
+        for (const option of question.options) {
+          optionQuestion.set(option.optionId, question.questionId);
+        }
       }
     }
   }
+  const conditionQuestions = new Map<string, Set<string>>();
+  for (const l of links) {
+    const set = conditionQuestions.get(l.condition_id) ?? new Set<string>();
+    conditionQuestions.set(l.condition_id, set.add(l.question_id));
+  }
+  // Cada opción debe seguir en alguna de las preguntas de su condición.
+  const misplaced = (l: SavedCriterionLink, optionId: string) => {
+    const owner = optionQuestion.get(optionId);
+    return !owner || !conditionQuestions.get(l.condition_id)!.has(owner);
+  };
   const broken = links.filter(
     (l) =>
       !questions.has(l.question_id) ||
-      l.option_ids.some((id) => !options.has(id)),
+      l.option_ids.some((id) => misplaced(l, id)),
   );
   if (broken.length === 0) return;
   const names = [...new Set(broken.map((l) => `«${l.criterion_name}»`))];

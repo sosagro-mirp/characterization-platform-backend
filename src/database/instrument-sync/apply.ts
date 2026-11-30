@@ -47,7 +47,8 @@ export interface ApplyOptions {
 }
 
 export async function applyPlan(
-  ds: DataSource,
+  /** Un `EntityManager` aplica dentro de la transacción del llamador (savepoint). */
+  ds: DataSource | EntityManager,
   plan: Plan,
   options: ApplyOptions = {},
 ): Promise<ApplyResult> {

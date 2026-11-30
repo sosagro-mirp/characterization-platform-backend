@@ -1,4 +1,4 @@
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { InstrumentManifest } from './types';
 import { buildPlan } from './plan';
 import { applyPlan } from './apply';
@@ -7,8 +7,8 @@ import { CampaignSnapshotCampaign, insertCampaigns } from './campaigns';
 import {
   assertCriterionLinksResolvable,
   clearCriterionLinks,
+  lockAndSaveCriterionLinks,
   restoreCriterionLinks,
-  saveCriterionLinks,
 } from './criteria-links';
 import {
   restoreDashboardSources,
@@ -98,17 +98,28 @@ export async function snapshot(
 
   await assertNoUnknownDependents(ds);
 
-  const savedCriterionLinks = await saveCriterionLinks(ds);
+  // Todo en una sola transacción: los vínculos de los criterios y las fuentes
+  // de gráficos solo viven en memoria entre el borrado y la restauración, así
+  // que cualquier fallo debe deshacer también el borrado.
+  await ds.transaction((manager) =>
+    replaceContent(manager, manifest, campaigns),
+  );
+}
+
+async function replaceContent(
+  manager: EntityManager,
+  manifest: InstrumentManifest,
+  campaigns: CampaignSnapshotCampaign[],
+): Promise<void> {
+  const savedCriterionLinks = await lockAndSaveCriterionLinks(manager);
   assertCriterionLinksResolvable(savedCriterionLinks, manifest);
 
-  const savedChartSources = await saveDashboardSources(ds);
+  const savedChartSources = await saveDashboardSources(manager);
 
-  await ds.transaction(async (manager) => {
-    await clearCriterionLinks(manager, savedCriterionLinks);
-    for (const table of TABLES_TO_CLEAR) {
-      await manager.query(`DELETE FROM ${table}`);
-    }
-  });
+  await clearCriterionLinks(manager, savedCriterionLinks);
+  for (const table of TABLES_TO_CLEAR) {
+    await manager.query(`DELETE FROM ${table}`);
+  }
 
   // Insertar en orden padre → hijo, conservando los UUID de origen. Reutiliza
   // el motor de plan/aplicación: comparar "nada" (base vacío) contra el
@@ -120,27 +131,24 @@ export async function snapshot(
     instruments: [],
   };
   const plan = buildPlan({ base: empty, desired: manifest, current: empty });
-  await applyPlan(ds, plan);
+  await applyPlan(manager, plan);
 
   if (savedCriterionLinks.length > 0) {
-    await ds.transaction((manager) =>
-      restoreCriterionLinks(manager, savedCriterionLinks),
+    await restoreCriterionLinks(manager, savedCriterionLinks);
+    console.log(
+      `Criterios de selección: ${savedCriterionLinks.length} vínculos con preguntas restaurados.`,
     );
   }
 
   // Las campañas van después de los instrumentos: `campaign_steps.instrument_id`
   // es RESTRICT y `step_conditions.condition_question_id` apunta a `questions`.
   if (campaigns.length > 0) {
-    await ds.transaction(async (manager) => {
-      await insertCampaigns(manager, campaigns);
-    });
+    await insertCampaigns(manager, campaigns);
   }
 
   // Spec 108 — restaurar las fuentes de gráficos (por UUID o por huella).
   if (savedChartSources.length > 0) {
-    const report = await ds.transaction((manager) =>
-      restoreDashboardSources(manager, savedChartSources),
-    );
+    const report = await restoreDashboardSources(manager, savedChartSources);
     console.log(
       `Fuentes de gráficos: ${report.kept} conservadas, ${report.rebuilt} reconstruidas por huella, ${report.unresolved.length} sin resolver.`,
     );
@@ -152,7 +160,7 @@ export async function snapshot(
   }
 
   // Verificación final: el destino debe coincidir con el manifiesto pedido.
-  const after = await exportManifest(ds, {
+  const after = await exportManifest(manager, {
     instrumentIds: manifest.instruments.map((i) => i.instrumentId),
   });
   const verifyPlan = buildPlan({
