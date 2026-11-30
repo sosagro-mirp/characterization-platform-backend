@@ -37,6 +37,9 @@ export class DepartmentsController {
     return this.departmentsService.create(createDepartmentDto);
   }
 
+  // Spec 113 — lectura también para RESEARCHER (ámbito de los criterios de
+  // selección); crear, editar y borrar siguen siendo solo ADMIN.
+  @Roles(ROLES.ADMIN, ROLES.RESEARCHER)
   @Get()
   @ApiOperation({ summary: 'Listar departamentos' })
   @ApiResponse({ status: 200, description: 'Lista de departamentos.' })
@@ -56,6 +59,9 @@ export class DepartmentsController {
     return this.departmentsService.findAll();
   }
 
+  // Spec 113 — lectura también para RESEARCHER (ámbito de los criterios de
+  // selección); crear, editar y borrar siguen siendo solo ADMIN.
+  @Roles(ROLES.ADMIN, ROLES.RESEARCHER)
   @Get(':id')
   @ApiOperation({ summary: 'Obtener departamento por ID' })
   @ApiParam({ name: 'id', format: 'uuid' })

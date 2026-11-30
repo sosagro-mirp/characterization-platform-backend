@@ -140,9 +140,15 @@ export class FarmsService {
       // Spec 94 — las encuestas ancladas a la finca (FK RESTRICT) impiden
       // borrarla; antes no había nada que la referenciara con RESTRICT.
       if (this.isForeignKeyViolation(error)) {
-        throw new ConflictException(
-          'La finca tiene encuestas ancladas y no puede eliminarse',
-        );
+        // Spec 99 y 113 — también la bloquean decisiones de selección y
+        // ajustes de criterios (FK RESTRICT). El mensaje nombra la causa real.
+        const constraint = (error as { constraint?: string }).constraint ?? '';
+        const reason = constraint.includes('criterion')
+          ? 'tiene ajustes manuales de criterios de selección'
+          : constraint.includes('selection')
+            ? 'tiene decisiones de selección'
+            : 'tiene encuestas ancladas';
+        throw new ConflictException(`La finca ${reason} y no puede eliminarse`);
       }
       throw error;
     }

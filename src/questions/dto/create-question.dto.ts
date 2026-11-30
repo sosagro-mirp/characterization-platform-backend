@@ -43,6 +43,12 @@ export class CreateQuestionDto {
   @IsBoolean()
   isSelectionCriteria?: boolean;
 
+  /** Spec 113 (D113-6) — dato sensible: el MCP solo da conteos de sus criterios. */
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  isSensitive?: boolean;
+
   /**
    * Indica si la pregunta es estratégica para el despliegue de requerimientos
    * y la caracterización tecnológica de la zona. Por defecto `false`.

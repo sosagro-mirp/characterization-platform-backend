@@ -15,7 +15,12 @@ export interface FarmDeletionInfo {
    * Spec 99 — `'selection'` si la finca tiene decisiones de selección: no se
    * borra, y el borrado en cascada del productor se rechaza con 409.
    */
-  blockedBy?: 'selection';
+  blockedBy?: 'selection' | 'criteria';
+  /**
+   * Spec 113 — ajustes manuales de criterios de selección (vigentes o en el
+   * historial) sobre la finca. Con ajustes, la finca no se borra.
+   */
+  criteriaOverrides?: number;
 }
 
 export interface DeletionCounts {
