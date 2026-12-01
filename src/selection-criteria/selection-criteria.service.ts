@@ -866,7 +866,7 @@ export class SelectionCriteriaService {
   private validateFieldCondition(
     c: CriterionConditionDto,
     label: string,
-    existingCatalog: Set<string>,
+    existingCatalog: Map<RecordFieldCatalog, Set<string>>,
     keptCatalogIds: Set<string>,
   ): NormalizedCondition {
     const bad = (message: string) => new BadRequestException(message);
@@ -903,7 +903,7 @@ export class SelectionCriteriaService {
       if (wanted.length === 0) throw bad(`${label}: elige al menos un valor.`);
       const kept: string[] = [];
       for (const id of wanted) {
-        if (existingCatalog.has(id)) kept.push(id);
+        if (existingCatalog.get(def.catalog)?.has(id)) kept.push(id);
         // Un valor que el criterio ya usaba y dejó de existir se descarta.
         else if (!keptCatalogIds.has(id)) {
           throw bad(`${label}: algún valor no existe en el catálogo.`);
@@ -997,7 +997,7 @@ export class SelectionCriteriaService {
     const byId = new Map(questions.map((q) => [q.question_id, q]));
 
     // Existencia de los valores de catálogo de las condiciones de campo.
-    const existingCatalog = new Set<string>();
+    const existingCatalog = new Map<RecordFieldCatalog, Set<string>>();
     for (const catalog of Object.keys(CATALOG_TABLES) as RecordFieldCatalog[]) {
       const wanted = uniq(
         dto.conditions.flatMap((c) =>
@@ -1013,7 +1013,7 @@ export class SelectionCriteriaService {
         `SELECT ${id} AS id FROM ${table} WHERE ${id} = ANY($1::uuid[])`,
         [wanted],
       );
-      for (const f of found) existingCatalog.add(f.id);
+      existingCatalog.set(catalog, new Set(found.map((f) => f.id)));
     }
 
     const conditions = dto.conditions.map((c: CriterionConditionDto, i) => {

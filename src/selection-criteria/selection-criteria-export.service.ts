@@ -1,3 +1,4 @@
+import { recordFieldDef } from './record-fields';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
@@ -123,7 +124,7 @@ export class SelectionCriteriaExportService {
                   questionType: k.questionType,
                   operator: OPERATOR_LABEL[k.operator] ?? k.operator,
                   values: conditionValues(k),
-                  unit: null,
+                  unit: recordFieldDef(k.field ?? '')?.unit ?? null,
                   quantifier:
                     k.quantifier === 'all'
                       ? 'Todas las unidades'
