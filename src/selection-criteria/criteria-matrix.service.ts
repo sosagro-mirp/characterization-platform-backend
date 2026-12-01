@@ -19,6 +19,7 @@ import type {
   PhaseSummary,
   Tri,
 } from './criteria-evaluator';
+import { hasAnswer, pickVisitAnswer } from './visit-answer';
 import { SelectionCriteriaService } from './selection-criteria.service';
 import type {
   ConditionView,
@@ -33,8 +34,9 @@ import type {
 //     (sin alcance → `farm`, con aviso). Atribución e inferencias como la
 //     cobertura del 98 (`computeFarmCoverage`).
 //   - Por unidad se usa la encuesta contable MÁS RECIENTE de los instrumentos
-//     de la condición (D113-8). Si esa encuesta no respondió ninguna de las
-//     preguntas, la unidad queda sin información: no se buscan otras.
+//     de la condición (D113-8). Si esa no respondió, se usa otra de la misma
+//     visita (hasta 2 h antes, D114-5) que sí lo hiciera; si ninguna, la
+//     unidad queda sin información.
 
 export interface UnitDetail {
   unitType: ScopeLevel;
@@ -47,6 +49,8 @@ export interface UnitDetail {
   value: string | null;
   result: Exclude<Tri, 'no_aplica'>;
   inferred?: boolean;
+  /** Spec 114: se usó otra encuesta de la misma visita. */
+  sameVisit?: boolean;
 }
 
 export interface ConditionDetail {
@@ -361,6 +365,9 @@ export class CriteriaMatrixService {
       );
       const warnings = [...condition.warnings];
       if (resolved.some((u) => u.detail.inferred)) warnings.push('inferido');
+      if (resolved.some((u) => u.detail.sameVisit)) {
+        warnings.push('misma_visita');
+      }
       extraWarnings.set(condition.conditionId, warnings);
     }
 
@@ -389,7 +396,10 @@ export class CriteriaMatrixService {
         warnings: [
           ...new Set([
             ...c.warnings,
-            ...(extraWarnings.get(c.conditionId) ?? []),
+            // Fuera de ámbito no se evaluó ninguna unidad: sin avisos de resolución.
+            ...(extraWarnings.get(c.conditionId) ?? []).filter(
+              (w) => !scoped || (w !== 'misma_visita' && w !== 'inferido'),
+            ),
           ]),
         ],
         surveyIds: [
@@ -440,12 +450,14 @@ export class CriteriaMatrixService {
       unitType: ScopeLevel,
       unitId: string,
       label: string,
-      survey: SurveyInput | undefined,
-      inferred: boolean,
+      surveys: SurveyInput[],
+      isInferred: (s: SurveyInput) => boolean,
     ) => {
-      const answer = survey
-        ? this.answer(survey.surveyId, questionIds, condition, ctx)
-        : null;
+      const picked = pickVisitAnswer(surveys, (surveyId) =>
+        this.answer(surveyId, questionIds, condition, ctx),
+      );
+      const survey = picked?.survey;
+      const answer = picked?.answer ?? null;
       const unitResult = evaluateUnit(condition, answer);
       return {
         answer,
@@ -457,16 +469,22 @@ export class CriteriaMatrixService {
           surveyDate: survey?.createdAt ?? null,
           value: answer ? this.display(answer, condition, ctx) : null,
           result: unitResult,
-          ...(inferred && survey ? { inferred: true } : {}),
+          ...(survey && isInferred(survey) ? { inferred: true } : {}),
+          ...(picked?.sameVisit ? { sameVisit: true } : {}),
         } satisfies UnitDetail,
       };
     };
 
     if (level === 'farmer') {
-      return farm.farmers.map((p) => {
-        const survey = candidates.find((s) => s.farmerId === p.farmerId);
-        return build('farmer', p.farmerId, p.name, survey, false);
-      });
+      return farm.farmers.map((p) =>
+        build(
+          'farmer',
+          p.farmerId,
+          p.name,
+          candidates.filter((s) => s.farmerId === p.farmerId),
+          () => false,
+        ),
+      );
     }
 
     // Encuestas atribuibles a la finca, directas o por inferencia (spec 98).
@@ -480,13 +498,16 @@ export class CriteriaMatrixService {
             ctx.data.farmerFarmCounts[s.farmerId] === 1),
       ),
     );
-    const inferredFarm = (s: SurveyInput | undefined) =>
-      !!s && s.farmId === null;
 
     if (level === 'farm') {
-      const survey = farmSurveys[0];
       return [
-        build('farm', farm.farmId, farm.farmName, survey, inferredFarm(survey)),
+        build(
+          'farm',
+          farm.farmId,
+          farm.farmName,
+          farmSurveys,
+          (s) => s.farmId === null,
+        ),
       ];
     }
 
@@ -498,28 +519,25 @@ export class CriteriaMatrixService {
       (c) =>
         criterion.cropIds.length === 0 || criterion.cropIds.includes(c.cropId),
     );
-    return applicable.map((crop) => {
-      // La encuesta más reciente del cultivo (D113-8), directa o inferida: sin
-      // cultivo en la encuesta se infiere si el instrumento aplica a uno solo.
-      // `farmSurveys` ya viene de la más nueva a la más vieja.
-      const survey = farmSurveys.find(
-        (s) =>
-          s.farmCropId === crop.farmCropId ||
-          (s.farmCropId === null && forInstrument.length === 1),
-      );
-      const inferredSurvey =
-        survey && survey.farmCropId === null ? survey : undefined;
-      return build(
+    return applicable.map((crop) =>
+      // Encuestas del cultivo, directas o inferidas: sin cultivo en la
+      // encuesta se infiere si el instrumento aplica a uno solo. `farmSurveys`
+      // ya viene de la más nueva a la más vieja.
+      build(
         'farm_crop',
         crop.farmCropId,
         crop.name,
-        survey,
-        !!inferredSurvey || inferredFarm(survey),
-      );
-    });
+        farmSurveys.filter(
+          (s) =>
+            s.farmCropId === crop.farmCropId ||
+            (s.farmCropId === null && forInstrument.length === 1),
+        ),
+        (s) => s.farmCropId === null || s.farmId === null,
+      ),
+    );
   }
 
-  /** Respuesta de la encuesta a la primera pregunta equivalente que respondió. */
+  /** Respuesta de la primera pregunta equivalente que respondió (D114-6), o `null`. */
   private answer(
     surveyId: string,
     questionIds: string[],
@@ -535,10 +553,14 @@ export class CriteriaMatrixService {
       const bool = rows.find((r) => r.boolean_value !== null)?.boolean_value;
       const optionIds = rows.flatMap((r) => (r.option_id ? [r.option_id] : []));
       const isUnit = condition.questionType === 'numeric_with_unit';
-      return {
+      const unitOptionId = isUnit ? (optionIds[0] ?? null) : null;
+      const answer: Answer = {
         optionIds: isUnit ? [] : optionIds,
         numericValue: numeric ?? null,
-        unitOptionId: isUnit ? (optionIds[0] ?? null) : null,
+        unitOptionId,
+        unitText: unitOptionId
+          ? (ctx.optionText.get(unitOptionId) ?? null)
+          : null,
         booleanValue: bool ?? null,
         textValue:
           rows
@@ -547,6 +569,8 @@ export class CriteriaMatrixService {
             .join('; ') || null,
         attachmentCount: attachments,
       };
+      // D114-6: una fila sin el dato que el operador necesita no responde.
+      if (hasAnswer(toEvalCondition(condition), answer)) return answer;
     }
     return null;
   }
@@ -603,6 +627,7 @@ function toEvalCondition(c: ConditionView): EvalCondition {
     operator: c.operator,
     optionIds: c.options.map((o) => o.optionId),
     unitOptionIds: c.unitOptions.map((o) => o.optionId),
+    unitTexts: c.unitOptions.map((o) => o.text),
     value: c.value,
     valueTo: c.valueTo,
     quantifier: c.quantifier,

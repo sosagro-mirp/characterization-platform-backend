@@ -92,6 +92,10 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
   let townId: string;
   let cafeCropId: string;
   const regDocument = `84${Date.now().toString().slice(-8)}`;
+  // Único por ejecución: la extracción reutiliza al productor con el mismo
+  // nombre y celular (nivel 2, spec 68), así que un celular fijo hacía que un
+  // resto de una corrida interrumpida absorbiera al de la siguiente.
+  const regPhone = `3${Date.now().toString().slice(-9)}`;
 
   // Instrumento con code S_REG creado solo si el entorno no lo tiene.
   let createdSRegId: string | null = null;
@@ -400,7 +404,7 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
     regSurveyId = await insertSurvey(regInstrumentId, sessionId);
     await insertResponse(regSurveyId, qName, { text: 'Productora E2E 084' });
     await insertResponse(regSurveyId, qDoc, { text: regDocument });
-    await insertResponse(regSurveyId, qPhone, { text: '3000000084' });
+    await insertResponse(regSurveyId, qPhone, { text: regPhone });
     await insertResponse(regSurveyId, qFarm, { text: 'Finca E2E 084' });
     await insertResponse(regSurveyId, qTown, { optionId: optTown });
     await insertResponse(regSurveyId, qVereda, { text: 'Vereda E2E' });
@@ -454,6 +458,17 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
         /* limpieza tolerante: el caso que falló pudo no crear el recurso */
       }
     };
+    // Primero las encuestas: `surveys.farm_id` es RESTRICT y, si se borran al
+    // final, la finca no se puede eliminar y queda huérfana.
+    for (const surveyId of [
+      editorSurveyId,
+      regSurveyId,
+      raceSurveyId,
+      lateSurveyId,
+    ]) {
+      if (surveyId)
+        await safe(`DELETE FROM surveys WHERE survey_id = $1`, [surveyId]);
+    }
     const farmers = await ds.query<{ id: string; farm_id: string | null }[]>(
       `SELECT id, farm_id FROM farmers WHERE document_id = $1`,
       [regDocument],
@@ -472,15 +487,6 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
         await safe(`DELETE FROM farms_crops WHERE farm_id = $1`, [f.farm_id]);
         await safe(`DELETE FROM farms WHERE farm_id = $1`, [f.farm_id]);
       }
-    }
-    for (const surveyId of [
-      editorSurveyId,
-      regSurveyId,
-      raceSurveyId,
-      lateSurveyId,
-    ]) {
-      if (surveyId)
-        await safe(`DELETE FROM surveys WHERE survey_id = $1`, [surveyId]);
     }
     await safe(`DELETE FROM consent_records WHERE session_id = $1`, [
       sessionId,
