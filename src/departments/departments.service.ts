@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { assertCatalogValueUnused } from '../selection-criteria/catalog-usage';
 import { CreateDepartmentDto } from './dto/create-department.dto';
 import { UpdateDepartmentDto } from './dto/update-department.dto';
 import { Department } from './entities/department.entity';
@@ -49,6 +50,11 @@ export class DepartmentsService {
 
   async remove(id: string): Promise<void> {
     const department = await this.findOne(id);
+    await assertCatalogValueUnused(
+      this.departmentsRepository.manager,
+      'department',
+      id,
+    );
     await this.departmentsRepository.remove(department);
   }
 }

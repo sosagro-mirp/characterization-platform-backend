@@ -17,6 +17,7 @@ import {
 } from 'class-validator';
 import {
   CONDITION_QUANTIFIERS,
+  CONDITION_SOURCES,
   CRITERION_COMBINATIONS,
   CRITERION_KINDS,
   CRITERION_PHASES,
@@ -24,6 +25,7 @@ import {
 } from '../entities/selection-criterion.entity';
 import type {
   ConditionQuantifier,
+  ConditionSource,
   CriterionCombination,
   CriterionKind,
   CriterionPhase,
@@ -39,11 +41,31 @@ const trim = ({ value }: { value: unknown }) =>
  * las preguntas y `value ≤ valueTo` se validan en el servicio (400).
  */
 export class CriterionConditionDto {
-  @ApiProperty({ type: [String], format: 'uuid' })
+  /** Fuente de la condición (spec 115); sin ella, `question`. */
+  @ApiPropertyOptional({ enum: CONDITION_SOURCES, default: 'question' })
+  @IsOptional()
+  @IsIn(CONDITION_SOURCES)
+  source?: ConditionSource;
+
+  /** Campo de la ficha (spec 115); obligatorio con `source = 'field'`. */
+  @ApiPropertyOptional({ example: 'farm.department' })
+  @IsOptional()
+  @IsString()
+  field?: string | null;
+
+  /** Valores de catálogo (departamentos, municipios, cultivos) de un campo de la ficha. */
+  @ApiPropertyOptional({ type: [String], format: 'uuid' })
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1)
   @IsUUID('all', { each: true })
-  questionIds: string[];
+  catalogIds?: string[] | null;
+
+  /** Obligatoria con `source = 'question'` (el servicio lo exige; `[]` equivale a ausente). */
+  @ApiPropertyOptional({ type: [String], format: 'uuid' })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('all', { each: true })
+  questionIds?: string[] | null;
 
   @ApiProperty({
     example: 'gte',
@@ -60,7 +82,7 @@ export class CriterionConditionDto {
   @IsUUID('all', { each: true })
   optionIds?: string[];
 
-  /** Obligatoria con `numeric_with_unit`: unidades aceptadas (sin conversión). */
+  /** Obligatoria con `numeric_with_unit`: unidades aceptadas (otras de la misma dimensión se convierten). */
   @ApiPropertyOptional({ type: [String], format: 'uuid' })
   @IsOptional()
   @IsArray()

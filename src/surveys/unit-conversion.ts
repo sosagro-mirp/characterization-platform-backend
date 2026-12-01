@@ -20,7 +20,7 @@ export interface AreaConversion {
  * de uso común en Colombia. Varía por región: si el equipo de campo confirma
  * otro, solo cambia esta constante.
  */
-const REGIONAL_AREA_HECTARES = 0.64;
+export const REGIONAL_AREA_HECTARES = 0.64;
 
 const HECTARES_PER_UNIT: Record<string, number> = {
   ha: 1,
