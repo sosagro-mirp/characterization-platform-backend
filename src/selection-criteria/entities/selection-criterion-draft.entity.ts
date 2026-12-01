@@ -1,7 +1,9 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
@@ -15,6 +17,37 @@ export const DRAFT_ORIGINS = ['user', 'api_key'] as const;
 export type DraftStatus = (typeof DRAFT_STATUSES)[number];
 export type DraftOrigin = (typeof DRAFT_ORIGINS)[number];
 
+// Los CHECK y el índice único parcial se declaran también aquí para que
+// `schema:sync` no los pierda (C04: un solo borrador abierto por criterio).
+@Index('UQ_selection_criterion_drafts_open', ['criterionId'], {
+  unique: true,
+  where: `"status" = 'open' AND "criterion_id" IS NOT NULL`,
+})
+@Index('IDX_selection_criterion_drafts_status', ['status', 'createdAt'])
+@Check(
+  'CHK_selection_criterion_drafts_status',
+  `"status" IN ('open', 'published', 'discarded')`,
+)
+@Check(
+  'CHK_selection_criterion_drafts_origin',
+  `"origin" IN ('user', 'api_key')`,
+)
+@Check(
+  'CHK_selection_criterion_drafts_base',
+  `("criterion_id" IS NULL) = ("base_version" IS NULL)`,
+)
+@Check(
+  'CHK_selection_criterion_drafts_published',
+  `"status" <> 'published' OR "criterion_id" IS NOT NULL`,
+)
+@Check(
+  'CHK_selection_criterion_drafts_born',
+  `"base_version" IS DISTINCT FROM 0 OR "status" = 'published'`,
+)
+@Check(
+  'CHK_selection_criterion_drafts_closed',
+  `("status" = 'open') = ("closed_at" IS NULL)`,
+)
 @Entity({ name: 'selection_criterion_drafts' })
 export class SelectionCriterionDraft {
   @PrimaryGeneratedColumn('uuid', { name: 'draft_id' })

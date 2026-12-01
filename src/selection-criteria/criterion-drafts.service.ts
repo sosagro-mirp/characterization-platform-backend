@@ -125,9 +125,19 @@ export function toStored(def: DraftDefinition): DraftDefinition {
   };
 }
 
-const isUniqueViolation = (e: unknown) =>
-  (e as { code?: string; driverError?: { code?: string } }).code === '23505' ||
-  (e as { driverError?: { code?: string } }).driverError?.code === '23505';
+const OPEN_DRAFT_INDEX = 'UQ_selection_criterion_drafts_open';
+
+/** Choque con el índice de «un borrador abierto por criterio» (y no otro). */
+const isOpenDraftConflict = (e: unknown) => {
+  const err = e as {
+    code?: string;
+    constraint?: string;
+    driverError?: { code?: string; constraint?: string };
+  };
+  const code = err.code ?? err.driverError?.code;
+  const constraint = err.constraint ?? err.driverError?.constraint;
+  return code === '23505' && constraint === OPEN_DRAFT_INDEX;
+};
 
 const errorMessage = (e: BadRequestException): string => {
   const body = e.getResponse();
@@ -174,6 +184,11 @@ export class CriterionDraftsService {
     try {
       draftId = await this.dataSource.transaction(async (m) => {
         if (who.origin === 'api_key') {
+          // Serializa las altas del agente: sin esto, dos simultáneas pueden
+          // contar 19 y dejar 21 abiertos.
+          await m.query(
+            `SELECT pg_advisory_xact_lock(hashtext('spec116_api_key_drafts'))`,
+          );
           const [{ n }] = await m.query<{ n: number }[]>(
             `SELECT count(*)::int AS n FROM selection_criterion_drafts
               WHERE status = 'open' AND origin = 'api_key'`,
@@ -229,7 +244,7 @@ export class CriterionDraftsService {
         return row.draft_id;
       });
     } catch (e) {
-      if (isUniqueViolation(e)) {
+      if (isOpenDraftConflict(e)) {
         throw new ConflictException(
           'Ese criterio ya tiene un borrador abierto. Revísalo, publícalo o descártalo primero.',
         );
