@@ -28,6 +28,8 @@ export const WEIGHT_LABEL = { mandatory: 'Obligatorio', desirable: 'Deseable' };
 export const COMBINATION_LABEL = {
   all: 'Todas las condiciones',
   any: 'Alguna condición',
+  any_known: 'Alguna, ignorando las sin información',
+  fallback: 'Primera con información',
 };
 export const VERDICT_LABEL: Record<PhaseVerdict, string> = {
   excluida: 'Excluida',
@@ -89,7 +91,7 @@ export interface WorkbookCriterion {
   phase: 'preselection' | 'selection';
   kind: 'inclusion' | 'exclusion';
   weight: 'mandatory' | 'desirable';
-  combination?: 'all' | 'any';
+  combination?: keyof typeof COMBINATION_LABEL;
   departments?: string;
   crops?: string;
   version?: number;
@@ -298,15 +300,24 @@ export function buildCriteriaWorkbook(input: WorkbookInput): ExcelJS.Workbook {
     [],
     ['Reglas de evaluación'],
     [
-      'Cada condición da Cumple, No cumple, Sin información o No aplica. Lo desconocido nunca se convierte en No cumple.',
+      'Cada condición da Cumple, No cumple, Sin información o No aplica. En «todas» y «alguna» lo desconocido no se convierte en No cumple; en «alguna, ignorando las sin información» y «primera con información» se ignora o se salta a pedido del criterio.',
     ],
     [
-      'Se usa la encuesta contable más reciente de cada unidad (productor, finca o cultivo). Si no respondió la pregunta, queda Sin información.',
+      'Se usa la encuesta contable más reciente de cada unidad (productor, finca o cultivo). Si no respondió la pregunta, se usa otra de la misma visita (creada hasta 2 horas antes de la más reciente) que sí la respondiera; si ninguna, queda Sin información. Un No o un 0 es respuesta y no cede ante otra encuesta.',
+    ],
+    [
+      'Unidades: una respuesta en otra unidad de la misma dimensión (área, tiempo, masa, volumen) se convierte a la unidad del criterio y se avisa; arrobas, cargas, rendimientos, monedas, meses y años no se convierten (Sin información).',
     ],
     [
       'Combinación «todas»: todas cumplen → Cumple; ninguna → No cumple; algunas → Parcial; todas sin dato → Sin información.',
     ],
     ['Combinación «alguna»: alguna cumple → Cumple.'],
+    [
+      'Combinación «alguna, ignorando las sin información»: alguna cumple → Cumple; si no, alguna no cumple → No cumple; si no → Sin información.',
+    ],
+    [
+      'Combinación «primera con información»: manda la primera condición, en el orden del criterio, que cumple o no cumple; si ninguna → Sin información.',
+    ],
     [
       'Fuera de los departamentos o cultivos del criterio → No aplica. En una exclusión, «Excluye» significa que la condición excluyente se cumple.',
     ],

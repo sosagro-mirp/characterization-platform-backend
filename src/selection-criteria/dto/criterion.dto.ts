@@ -60,7 +60,7 @@ export class CriterionConditionDto {
   @IsUUID('all', { each: true })
   optionIds?: string[];
 
-  /** Obligatoria con `numeric_with_unit`: unidades aceptadas (sin conversión). */
+  /** Obligatoria con `numeric_with_unit`: unidades aceptadas (otras de la misma dimensión se convierten). */
   @ApiPropertyOptional({ type: [String], format: 'uuid' })
   @IsOptional()
   @IsArray()
