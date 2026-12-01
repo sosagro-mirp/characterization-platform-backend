@@ -21,12 +21,14 @@ export const CRITERION_COMBINATIONS = [
   'fallback',
 ] as const;
 export const CONDITION_QUANTIFIERS = ['any', 'all'] as const;
+export const CONDITION_SOURCES = ['question', 'field'] as const;
 
 export type CriterionPhase = (typeof CRITERION_PHASES)[number];
 export type CriterionKind = (typeof CRITERION_KINDS)[number];
 export type CriterionWeight = (typeof CRITERION_WEIGHTS)[number];
 export type CriterionCombination = (typeof CRITERION_COMBINATIONS)[number];
 export type ConditionQuantifier = (typeof CONDITION_QUANTIFIERS)[number];
+export type ConditionSource = (typeof CONDITION_SOURCES)[number];
 
 @Entity({ name: 'selection_criteria' })
 export class SelectionCriterion {
@@ -108,6 +110,23 @@ export class SelectionCriterionCondition {
 
   @Column({ name: 'criterion_id', type: 'uuid' })
   criterionId: string;
+
+  /** Spec 115: `question` (respuestas) o `field` (campo de la ficha). */
+  @Column({ type: 'varchar', length: 10, default: 'question' })
+  source: ConditionSource;
+
+  /** Spec 115: no nulo si y solo si `source = 'field'`. */
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  field: string | null;
+
+  /** Spec 115: valores de catálogo (departamentos, municipios, cultivos). */
+  @Column({
+    name: 'catalog_ids',
+    type: 'uuid',
+    array: true,
+    default: () => `'{}'`,
+  })
+  catalogIds: string[];
 
   @Column({ type: 'varchar', length: 20 })
   operator: string;

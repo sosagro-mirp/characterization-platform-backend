@@ -306,6 +306,9 @@ export function buildCriteriaWorkbook(input: WorkbookInput): ExcelJS.Workbook {
       'Se usa la encuesta contable más reciente de cada unidad (productor, finca o cultivo). Si no respondió la pregunta, se usa otra de la misma visita (creada hasta 2 horas antes de la más reciente) que sí la respondiera; si ninguna, queda Sin información. Un No o un 0 es respuesta y no cede ante otra encuesta.',
     ],
     [
+      'Campos de la ficha (departamento, municipio, cultivos activos, área, altitud y edad registrada): se leen de la ficha al momento de exportar, sin encuesta ni regla de visita. Si el dato de la ficha está vacío, la condición queda en Sin información, nunca en No cumple; un 0 es un dato.',
+    ],
+    [
       'Unidades: una respuesta en otra unidad de la misma dimensión (área, tiempo, masa, volumen) se convierte a la unidad del criterio y se avisa; arrobas, cargas, rendimientos, monedas, meses y años no se convierten (Sin información).',
     ],
     [

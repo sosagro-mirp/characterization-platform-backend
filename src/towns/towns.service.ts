@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Department } from 'src/departments/entities/department.entity';
+import { assertCatalogValueUnused } from '../selection-criteria/catalog-usage';
 import { CreateTownDto } from './dto/create-town.dto';
 import { UpdateTownDto } from './dto/update-town.dto';
 import { Town } from './entities/town.entity';
@@ -86,6 +87,7 @@ export class TownsService {
 
   async remove(id: string): Promise<void> {
     const town = await this.findOne(id);
+    await assertCatalogValueUnused(this.townsRepository.manager, 'town', id);
     await this.townsRepository.remove(town);
   }
 }
