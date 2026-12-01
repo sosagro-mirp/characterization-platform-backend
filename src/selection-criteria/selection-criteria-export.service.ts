@@ -1,3 +1,4 @@
+import { recordFieldDef } from './record-fields';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
@@ -36,6 +37,9 @@ export const OPERATOR_LABEL: Record<string, string> = {
 
 /** Valores u opciones esperados, legibles. */
 export function conditionValues(c: ConditionView): string {
+  if (c.source === 'field' && c.catalogValues.length) {
+    return c.catalogValues.map((v) => v.name).join('; ');
+  }
   if (c.options.length) return c.options.map((o) => o.text).join('; ');
   if (c.operator === 'between') return `${c.value} y ${c.valueTo}`;
   if (c.value !== null) return String(c.value);
@@ -108,21 +112,43 @@ export class SelectionCriteriaExportService {
         archived: c.archived,
         isSensitive: c.isSensitive,
         conditions: c.conditions.flatMap((k) =>
-          k.questions.map((q) => ({
-            conditionId: k.conditionId,
-            instrument: q.instrumentCode
-              ? `${q.instrumentCode} — ${q.instrumentName}`
-              : q.instrumentName,
-            section: q.sectionName,
-            question: q.text,
-            questionType: q.typeName,
-            operator: OPERATOR_LABEL[k.operator] ?? k.operator,
-            values: conditionValues(k),
-            unit: k.unitOptions.map((o) => o.text).join('; ') || null,
-            quantifier:
-              k.quantifier === 'all' ? 'Todas las unidades' : 'Alguna unidad',
-            archived: q.archived,
-          })),
+          k.source === 'field'
+            ? [
+                {
+                  conditionId: k.conditionId,
+                  instrument: k.field?.startsWith('farmer.')
+                    ? 'Ficha del productor'
+                    : 'Ficha de la finca',
+                  section: null,
+                  question: k.fieldLabel ?? k.field ?? '',
+                  questionType: k.questionType,
+                  operator: OPERATOR_LABEL[k.operator] ?? k.operator,
+                  values: conditionValues(k),
+                  unit: recordFieldDef(k.field ?? '')?.unit ?? null,
+                  quantifier:
+                    k.quantifier === 'all'
+                      ? 'Todas las unidades'
+                      : 'Alguna unidad',
+                  archived: false,
+                },
+              ]
+            : k.questions.map((q) => ({
+                conditionId: k.conditionId,
+                instrument: q.instrumentCode
+                  ? `${q.instrumentCode} — ${q.instrumentName}`
+                  : q.instrumentName,
+                section: q.sectionName,
+                question: q.text,
+                questionType: q.typeName,
+                operator: OPERATOR_LABEL[k.operator] ?? k.operator,
+                values: conditionValues(k),
+                unit: k.unitOptions.map((o) => o.text).join('; ') || null,
+                quantifier:
+                  k.quantifier === 'all'
+                    ? 'Todas las unidades'
+                    : 'Alguna unidad',
+                archived: q.archived,
+              })),
         ),
       })),
       rows: selected.map((r) => {
