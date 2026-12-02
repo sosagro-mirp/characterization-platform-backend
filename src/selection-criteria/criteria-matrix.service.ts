@@ -22,6 +22,10 @@ import type {
 import { hasAnswer, pickVisitAnswer } from './visit-answer';
 import { fieldAnswer, recordFieldDef } from './record-fields';
 import type { RecordData, RecordFieldDef } from './record-fields';
+import {
+  MIN_CELL_SIZE,
+  MIN_SAMPLE_THRESHOLD,
+} from '../dashboard/dashboard-privacy.config';
 import { SelectionCriteriaService } from './selection-criteria.service';
 import type {
   ConditionView,
@@ -95,7 +99,14 @@ export interface CriteriaMatrix {
   criteria: CriterionView[];
   rows: MatrixRow[];
   computedAt: string;
+  /** D116-11: umbrales del dashboard, para que el MCP no los copie a mano. */
+  privacy: { minCellSize: number; minSampleThreshold: number };
 }
+
+const PRIVACY = {
+  minCellSize: MIN_CELL_SIZE,
+  minSampleThreshold: MIN_SAMPLE_THRESHOLD,
+};
 
 interface ResponseRow {
   survey_id: string;
@@ -149,6 +160,7 @@ export class CriteriaMatrixService {
       criteria: ctx.criteria,
       rows: ctx.data.farms.map((farm) => this.row(farm, ctx)),
       computedAt: new Date().toISOString(),
+      privacy: { ...PRIVACY },
     };
   }
 
@@ -162,6 +174,7 @@ export class CriteriaMatrixService {
       rows: [row],
       row,
       computedAt: new Date().toISOString(),
+      privacy: { ...PRIVACY },
     };
   }
 

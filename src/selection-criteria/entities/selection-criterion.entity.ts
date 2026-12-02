@@ -67,6 +67,10 @@ export class SelectionCriterion {
   @Column({ name: 'definition_version', type: 'int', default: 1 })
   definitionVersion: number;
 
+  /** Spec 116 (D116-9): alguna vez su definición usó un dato sensible. */
+  @Column({ name: 'ever_sensitive', type: 'boolean', default: false })
+  everSensitive: boolean;
+
   @Column({ name: 'archived_at', type: 'timestamp', nullable: true })
   archivedAt: Date | null;
 

@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMinSize,
@@ -231,4 +231,70 @@ export class OverrideHistoryQueryDto {
   @IsOptional()
   @IsUUID()
   criterionId?: string;
+}
+
+// ── Spec 116 — borradores ────────────────────────────────────────────────
+
+/** Definición de un borrador: la del 115 sin `sortOrder` (el orden no se propone). */
+export class DraftDefinitionDto extends OmitType(CriterionDefinitionDto, [
+  'sortOrder',
+] as const) {}
+
+export const DRAFT_STATUS_VALUES = ['open', 'published', 'discarded'] as const;
+
+export class CreateDraftDto {
+  /** Criterio que se quiere editar; sin él, el borrador es de un criterio nuevo. */
+  @ApiPropertyOptional({ format: 'uuid' })
+  @IsOptional()
+  @IsUUID()
+  criterionId?: string;
+
+  @ApiProperty({ type: DraftDefinitionDto })
+  @IsObject()
+  @ValidateNested()
+  @Type(() => DraftDefinitionDto)
+  definition: DraftDefinitionDto;
+
+  /** Por qué se propone; texto plano, máximo 1000 caracteres. */
+  @ApiPropertyOptional({ maxLength: 1000, nullable: true })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(1000)
+  note?: string | null;
+}
+
+export class UpdateDraftDto {
+  @ApiProperty({ type: DraftDefinitionDto })
+  @IsObject()
+  @ValidateNested()
+  @Type(() => DraftDefinitionDto)
+  definition: DraftDefinitionDto;
+
+  /** Sin `note` se conserva; con `null` se quita. */
+  @ApiPropertyOptional({ maxLength: 1000, nullable: true })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(1000)
+  note?: string | null;
+
+  @ApiProperty({ minimum: 1 })
+  @IsInt()
+  @Min(1)
+  expectedVersion: number;
+}
+
+export class DraftActionDto {
+  @ApiProperty({ minimum: 1 })
+  @IsInt()
+  @Min(1)
+  expectedVersion: number;
+}
+
+export class ListDraftsQueryDto {
+  @ApiPropertyOptional({ enum: DRAFT_STATUS_VALUES, default: 'open' })
+  @IsOptional()
+  @IsIn(DRAFT_STATUS_VALUES)
+  status?: (typeof DRAFT_STATUS_VALUES)[number];
 }
