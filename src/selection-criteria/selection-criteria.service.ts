@@ -129,6 +129,13 @@ export interface CriterionView {
   conditions: ConditionView[];
 }
 
+/** Procedencia de una revisión publicada desde un borrador (D116-8). */
+export interface DraftSource {
+  draftId: string;
+  origin: 'user' | 'api_key';
+  authorName: string;
+}
+
 export interface RevisionView {
   version: number;
   definition: unknown;
@@ -136,7 +143,26 @@ export interface RevisionView {
   createdAt: Date;
 }
 
-interface NormalizedCondition {
+/** `DataSource` o `EntityManager`: lo que se necesita para consultar. */
+export type Db = DataSource | EntityManager;
+
+/** Condición sin resolver: la de una fila o la de un borrador. */
+export interface RawCondition {
+  conditionId: string;
+  source: ConditionSource;
+  field: string | null;
+  catalogIds: string[];
+  operator: string;
+  optionIds: string[];
+  unitOptionIds: string[];
+  value: number | null;
+  valueTo: number | null;
+  quantifier: ConditionQuantifier;
+  sortOrder: number;
+  questionIds: string[];
+}
+
+export interface NormalizedCondition {
   source: ConditionSource;
   field: string | null;
   catalogIds: string[];
@@ -149,7 +175,10 @@ interface NormalizedCondition {
   quantifier: ConditionQuantifier;
 }
 
-interface NormalizedDefinition {
+/** Definición que guarda un borrador: la normalizada, sin `sortOrder` (D116-4). */
+export type DraftDefinition = Omit<NormalizedDefinition, 'sortOrder'>;
+
+export interface NormalizedDefinition {
   name: string;
   description: string | null;
   phase: CriterionPhase;
@@ -174,11 +203,14 @@ export class SelectionCriteriaService {
     return this.load({ includeArchived });
   }
 
-  async get(criterionId: string): Promise<CriterionView> {
-    const [view] = await this.load({
-      ids: [criterionId],
-      includeArchived: true,
-    });
+  async get(
+    criterionId: string,
+    db: Db = this.dataSource,
+  ): Promise<CriterionView> {
+    const [view] = await this.load(
+      { ids: [criterionId], includeArchived: true },
+      db,
+    );
     if (!view) throw new NotFoundException('Criterio no encontrado');
     return view;
   }
@@ -241,9 +273,10 @@ export class SelectionCriteriaService {
   /** Criterios con condiciones, preguntas, ámbito y avisos. Orden: `sort_order`, nombre. */
   async load(
     filter: { ids?: string[]; includeArchived?: boolean } = {},
+    db: Db = this.dataSource,
   ): Promise<CriterionView[]> {
     const q = <T>(sql: string, params: unknown[] = []) =>
-      this.dataSource.query<T[]>(sql, params);
+      db.query<T[]>(sql, params);
     const where: string[] = [];
     const params: unknown[] = [];
     if (filter.ids) {
@@ -263,12 +296,13 @@ export class SelectionCriteriaService {
       sort_order: number;
       version: number;
       definition_version: number;
+      ever_sensitive: boolean;
       archived_at: Date | null;
       created_at: Date;
       updated_at: Date;
     }>(
       `SELECT criterion_id, name, description, phase, kind, weight, combination,
-              sort_order, version, definition_version,
+              sort_order, version, definition_version, ever_sensitive,
               archived_at AT TIME ZONE 'UTC' AS archived_at,
               created_at AT TIME ZONE 'UTC' AS created_at,
               updated_at AT TIME ZONE 'UTC' AS updated_at
@@ -280,7 +314,7 @@ export class SelectionCriteriaService {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.criterion_id);
 
-    const [departments, crops, conditions, questions] = await Promise.all([
+    const [departments, crops, conditions, pairs] = await Promise.all([
       q<{ criterion_id: string; department_id: string; name: string }>(
         `SELECT cd.criterion_id, d.department_id, d.name
            FROM selection_criterion_departments cd
@@ -319,150 +353,30 @@ export class SelectionCriteriaService {
           ORDER BY sort_order, condition_id`,
         [ids],
       ),
-      q<{
-        condition_id: string;
-        question_id: string;
-        text: string;
-        type_name: string;
-        section_name: string | null;
-        instrument_id: string;
-        instrument_name: string;
-        instrument_code: string | null;
-        scope_level: ScopeLevel | null;
-        instrument_crop_ids: string[] | null;
-        coverage_group: string | null;
-        archived_at: Date | null;
-        is_sensitive: boolean;
-        is_selection_criteria: boolean;
-        section_id: string;
-        question_options:
-          | { optionId: string; text: string; isOther: boolean }[]
-          | null;
-      }>(
-        `SELECT cq.condition_id, q.question_id, q.text, t.name AS type_name,
-                s.section_id,
-                (SELECT json_agg(json_build_object('optionId', o.option_id,
-                          'text', o.text, 'isOther', COALESCE(o.is_other, false))
-                          ORDER BY o.value NULLS LAST, o.text)
-                   FROM options_question o
-                  WHERE o.question_id = q.question_id AND o.archived_at IS NULL)
-                  AS question_options,
-                s.name AS section_name, i.instrument_id, i.name AS instrument_name,
-                i.code AS instrument_code, i.scope_level, i.coverage_group,
-                (SELECT array_agg(ic.crop_id) FROM instruments_crops ic
-                  WHERE ic.instrument_id = i.instrument_id) AS instrument_crop_ids,
-                q.archived_at, q.is_sensitive, q.is_selection_criteria
+      q<{ condition_id: string; question_id: string }>(
+        `SELECT cq.condition_id, cq.question_id
            FROM selection_criterion_condition_questions cq
            JOIN selection_criterion_conditions c ON c.condition_id = cq.condition_id
-           JOIN questions q ON q.question_id = cq.question_id
-           JOIN types_of_questions t ON t.type_id = q.type_id
-           JOIN sections s ON s.section_id = q.section_id
-           JOIN instruments i ON i.instrument_id = s.instrument_id
           WHERE c.criterion_id = ANY($1::uuid[])
-          ORDER BY cq.sort_order, q.text`,
+          ORDER BY cq.sort_order`,
         [ids],
       ),
     ]);
 
-    // Valores de catálogo de las condiciones de campo (spec 115).
-    const catalogName = new Map<string, string>();
-    for (const catalog of Object.keys(CATALOG_TABLES) as RecordFieldCatalog[]) {
-      const wanted = uniq(
-        conditions
-          .filter(
-            (c) =>
-              c.source === 'field' &&
-              recordFieldDef(c.field ?? '')?.catalog === catalog,
-          )
-          .flatMap((c) => c.catalog_ids),
-      );
-      if (wanted.length === 0) continue;
-      const { table, id } = CATALOG_TABLES[catalog];
-      const found = await q<{ id: string; name: string }>(
-        `SELECT ${id} AS id, name FROM ${table} WHERE ${id} = ANY($1::uuid[])`,
-        [wanted],
-      );
-      for (const f of found) catalogName.set(f.id, f.name);
+    const questionIdsOf = new Map<string, string[]>();
+    for (const p of pairs) {
+      questionIdsOf.set(p.condition_id, [
+        ...(questionIdsOf.get(p.condition_id) ?? []),
+        p.question_id,
+      ]);
     }
-
-    const optionIds = uniq(
-      conditions.flatMap((c) => [...c.option_ids, ...c.unit_option_ids]),
-    );
-    const options = optionIds.length
-      ? await q<{
-          option_id: string;
-          text: string;
-          question_id: string;
-          archived: boolean;
-        }>(
-          `SELECT option_id, text, question_id, archived_at IS NOT NULL AS archived
-             FROM options_question
-            WHERE option_id = ANY($1::uuid[])`,
-          [optionIds],
-        )
-      : [];
-    const archivedOptions = new Set(
-      options.filter((o) => o.archived).map((o) => o.option_id),
-    );
-    const optionById = new Map(
-      options.map((o) => [
-        o.option_id,
-        { optionId: o.option_id, text: o.text, questionId: o.question_id },
-      ]),
-    );
-
-    const questionsByCondition = new Map<string, QuestionRef[]>();
-    for (const r of questions) {
-      const list = questionsByCondition.get(r.condition_id) ?? [];
-      list.push({
-        questionId: r.question_id,
-        text: r.text,
-        typeName: r.type_name,
-        sectionName: r.section_name,
-        instrumentId: r.instrument_id,
-        instrumentName: r.instrument_name,
-        instrumentCode: r.instrument_code,
-        scopeLevel: r.scope_level,
-        instrumentCropIds: r.instrument_crop_ids ?? [],
-        coverageGroup: r.coverage_group,
-        archived: r.archived_at !== null,
-        isSensitive: r.is_sensitive,
-        isSelectionCriteria: r.is_selection_criteria,
-        sectionId: r.section_id,
-        questionOptions: r.question_options ?? [],
-      });
-      questionsByCondition.set(r.condition_id, list);
-    }
-
-    const conditionsByCriterion = new Map<string, ConditionView[]>();
-    for (const c of conditions) {
-      const qs = questionsByCondition.get(c.condition_id) ?? [];
-      const warnings = new Set<string>();
-      if (qs.some((x) => x.archived)) warnings.add('pregunta_archivada');
-      if (qs.some((x) => x.scopeLevel === null)) {
-        warnings.add('instrumento_sin_alcance');
-      }
-      const resolve = (list: string[]) =>
-        list.flatMap((id) => {
-          const o = optionById.get(id);
-          if (!o) warnings.add('opcion_inexistente');
-          else if (archivedOptions.has(id)) warnings.add('opcion_archivada');
-          return o ? [o] : [];
-        });
-      const def = c.source === 'field' ? recordFieldDef(c.field ?? '') : null;
-      const catalogValues = c.catalog_ids.flatMap((id) =>
-        catalogName.has(id) ? [{ id, name: catalogName.get(id)! }] : [],
-      );
-      if (c.source === 'field' && catalogValues.length < c.catalog_ids.length) {
-        warnings.add('valor_inexistente');
-      }
-      const view: ConditionView = {
+    const views = await this.resolveConditions(
+      db,
+      conditions.map((c) => ({
         conditionId: c.condition_id,
         source: c.source,
         field: c.field,
-        fieldLabel: def?.label ?? null,
         catalogIds: c.catalog_ids,
-        catalogValues,
         operator: c.operator,
         optionIds: c.option_ids,
         unitOptionIds: c.unit_option_ids,
@@ -470,16 +384,19 @@ export class SelectionCriteriaService {
         valueTo: c.value_to,
         quantifier: c.quantifier,
         sortOrder: c.sort_order,
-        questionType: def ? def.type : (qs[0]?.typeName ?? 'unknown'),
-        questions: qs,
-        options: resolve(c.option_ids),
-        unitOptions: resolve(c.unit_option_ids),
-        warnings: [],
-      };
-      view.warnings = [...warnings];
-      const list = conditionsByCriterion.get(c.criterion_id) ?? [];
-      list.push(view);
-      conditionsByCriterion.set(c.criterion_id, list);
+        questionIds: questionIdsOf.get(c.condition_id) ?? [],
+      })),
+    );
+    const criterionOf = new Map(
+      conditions.map((c) => [c.condition_id, c.criterion_id]),
+    );
+    const conditionsByCriterion = new Map<string, ConditionView[]>();
+    for (const view of views) {
+      const criterionId = criterionOf.get(view.conditionId)!;
+      conditionsByCriterion.set(criterionId, [
+        ...(conditionsByCriterion.get(criterionId) ?? []),
+        view,
+      ]);
     }
 
     const group = <T extends { criterion_id: string }>(xs: T[]) => {
@@ -517,14 +434,190 @@ export class SelectionCriteriaService {
         })),
         cropIds: cs.map((c) => c.crop_id),
         crops: cs.map((c) => ({ cropId: c.crop_id, name: c.name })),
-        isSensitive: conds.some(
-          (c) =>
-            c.questions.some((x) => x.isSensitive) ||
-            (c.field !== null && !!recordFieldDef(c.field)?.isSensitive),
-        ),
+        // D116-9: sensible si la definición actual lo es o alguna vez lo fue.
+        isSensitive:
+          r.ever_sensitive ||
+          conds.some(
+            (c) =>
+              c.questions.some((x) => x.isSensitive) ||
+              (c.field !== null && !!recordFieldDef(c.field)?.isSensitive),
+          ),
         warnings: uniq(conds.flatMap((c) => c.warnings)),
         conditions: conds,
       };
+    });
+  }
+
+  /**
+   * Condiciones con nombres, preguntas, opciones y avisos. La usan `load` (las
+   * de los criterios) y los borradores (la definición todavía sin publicar).
+   */
+  async resolveConditions(
+    db: Db,
+    raws: RawCondition[],
+  ): Promise<ConditionView[]> {
+    if (raws.length === 0) return [];
+    const q = <T>(sql: string, params: unknown[] = []) =>
+      db.query<T[]>(sql, params);
+
+    const questionIds = uniq(raws.flatMap((c) => c.questionIds));
+    const questions = questionIds.length
+      ? await q<{
+          question_id: string;
+          text: string;
+          type_name: string;
+          section_name: string | null;
+          instrument_id: string;
+          instrument_name: string;
+          instrument_code: string | null;
+          scope_level: ScopeLevel | null;
+          instrument_crop_ids: string[] | null;
+          coverage_group: string | null;
+          archived_at: Date | null;
+          is_sensitive: boolean;
+          is_selection_criteria: boolean;
+          section_id: string;
+          question_options:
+            | { optionId: string; text: string; isOther: boolean }[]
+            | null;
+        }>(
+          `SELECT q.question_id, q.text, t.name AS type_name,
+                  s.section_id,
+                  (SELECT json_agg(json_build_object('optionId', o.option_id,
+                            'text', o.text, 'isOther', COALESCE(o.is_other, false))
+                            ORDER BY o.value NULLS LAST, o.text)
+                     FROM options_question o
+                    WHERE o.question_id = q.question_id AND o.archived_at IS NULL)
+                    AS question_options,
+                  s.name AS section_name, i.instrument_id, i.name AS instrument_name,
+                  i.code AS instrument_code, i.scope_level, i.coverage_group,
+                  (SELECT array_agg(ic.crop_id) FROM instruments_crops ic
+                    WHERE ic.instrument_id = i.instrument_id) AS instrument_crop_ids,
+                  q.archived_at, q.is_sensitive, q.is_selection_criteria
+             FROM questions q
+             JOIN types_of_questions t ON t.type_id = q.type_id
+             JOIN sections s ON s.section_id = q.section_id
+             JOIN instruments i ON i.instrument_id = s.instrument_id
+            WHERE q.question_id = ANY($1::uuid[])`,
+          [questionIds],
+        )
+      : [];
+    const questionById = new Map<string, QuestionRef>(
+      questions.map((r) => [
+        r.question_id,
+        {
+          questionId: r.question_id,
+          text: r.text,
+          typeName: r.type_name,
+          sectionName: r.section_name,
+          instrumentId: r.instrument_id,
+          instrumentName: r.instrument_name,
+          instrumentCode: r.instrument_code,
+          scopeLevel: r.scope_level,
+          instrumentCropIds: r.instrument_crop_ids ?? [],
+          coverageGroup: r.coverage_group,
+          archived: r.archived_at !== null,
+          isSensitive: r.is_sensitive,
+          isSelectionCriteria: r.is_selection_criteria,
+          sectionId: r.section_id,
+          questionOptions: r.question_options ?? [],
+        },
+      ]),
+    );
+
+    // Valores de catálogo de las condiciones de campo (spec 115).
+    const catalogName = new Map<string, string>();
+    for (const catalog of Object.keys(CATALOG_TABLES) as RecordFieldCatalog[]) {
+      const wanted = uniq(
+        raws
+          .filter(
+            (c) =>
+              c.source === 'field' &&
+              recordFieldDef(c.field ?? '')?.catalog === catalog,
+          )
+          .flatMap((c) => c.catalogIds),
+      );
+      if (wanted.length === 0) continue;
+      const { table, id } = CATALOG_TABLES[catalog];
+      const found = await q<{ id: string; name: string }>(
+        `SELECT ${id} AS id, name FROM ${table} WHERE ${id} = ANY($1::uuid[])`,
+        [wanted],
+      );
+      for (const f of found) catalogName.set(f.id, f.name);
+    }
+
+    const optionIds = uniq(
+      raws.flatMap((c) => [...c.optionIds, ...c.unitOptionIds]),
+    );
+    const options = optionIds.length
+      ? await q<{
+          option_id: string;
+          text: string;
+          question_id: string;
+          archived: boolean;
+        }>(
+          `SELECT option_id, text, question_id, archived_at IS NOT NULL AS archived
+             FROM options_question
+            WHERE option_id = ANY($1::uuid[])`,
+          [optionIds],
+        )
+      : [];
+    const archivedOptions = new Set(
+      options.filter((o) => o.archived).map((o) => o.option_id),
+    );
+    const optionById = new Map(
+      options.map((o) => [
+        o.option_id,
+        { optionId: o.option_id, text: o.text, questionId: o.question_id },
+      ]),
+    );
+
+    return raws.map((c) => {
+      const qs = c.questionIds.flatMap((id) => {
+        const found = questionById.get(id);
+        return found ? [found] : [];
+      });
+      const warnings = new Set<string>();
+      if (qs.some((x) => x.archived)) warnings.add('pregunta_archivada');
+      if (qs.some((x) => x.scopeLevel === null)) {
+        warnings.add('instrumento_sin_alcance');
+      }
+      const resolve = (list: string[]) =>
+        list.flatMap((id) => {
+          const o = optionById.get(id);
+          if (!o) warnings.add('opcion_inexistente');
+          else if (archivedOptions.has(id)) warnings.add('opcion_archivada');
+          return o ? [o] : [];
+        });
+      const def = c.source === 'field' ? recordFieldDef(c.field ?? '') : null;
+      const catalogValues = c.catalogIds.flatMap((id) =>
+        catalogName.has(id) ? [{ id, name: catalogName.get(id)! }] : [],
+      );
+      if (c.source === 'field' && catalogValues.length < c.catalogIds.length) {
+        warnings.add('valor_inexistente');
+      }
+      const view: ConditionView = {
+        conditionId: c.conditionId,
+        source: c.source,
+        field: c.field,
+        fieldLabel: def?.label ?? null,
+        catalogIds: c.catalogIds,
+        catalogValues,
+        operator: c.operator,
+        optionIds: c.optionIds,
+        unitOptionIds: c.unitOptionIds,
+        value: c.value,
+        valueTo: c.valueTo,
+        quantifier: c.quantifier,
+        sortOrder: c.sortOrder,
+        questionType: def ? def.type : (qs[0]?.typeName ?? 'unknown'),
+        questions: qs,
+        options: resolve(c.optionIds),
+        unitOptions: resolve(c.unitOptionIds),
+        warnings: [],
+      };
+      view.warnings = [...warnings];
+      return view;
     });
   }
 
@@ -536,35 +629,9 @@ export class SelectionCriteriaService {
   ): Promise<CriterionView> {
     const def = await this.validate(dto);
     const userName = await resolveUserName(this.dataSource, actor.userId);
-    const criterionId = await this.dataSource.transaction(async (m) => {
-      const sortOrder =
-        def.sortOrder ??
-        (
-          await m.query<{ n: number }[]>(
-            `SELECT COALESCE(max(sort_order), 0) + 1 AS n FROM selection_criteria`,
-          )
-        )[0].n;
-      const [row] = await m.query<{ criterion_id: string }[]>(
-        `INSERT INTO selection_criteria
-           (name, description, phase, kind, weight, combination, sort_order,
-            version, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $8)
-         RETURNING criterion_id`,
-        [
-          def.name,
-          def.description,
-          def.phase,
-          def.kind,
-          def.weight,
-          def.combination,
-          sortOrder,
-          actor.userId,
-        ],
-      );
-      await this.writeChildren(m, row.criterion_id, def);
-      await this.writeRevision(m, row.criterion_id, 1, actor, userName);
-      return row.criterion_id;
-    });
+    const criterionId = await this.dataSource.transaction((m) =>
+      this.insertCriterion(m, def, actor, userName, null),
+    );
     return this.get(criterionId);
   }
 
@@ -573,66 +640,195 @@ export class SelectionCriteriaService {
     dto: UpdateCriterionDto,
     actor: Actor,
   ): Promise<CriterionView> {
-    // Las opciones que el criterio ya usaba siguen valiendo aunque se hayan
-    // archivado después: si no, ningún PUT sobre él pasaría la validación.
-    const previous = await this.dataSource.query<{ id: string }[]>(
-      `SELECT DISTINCT unnest(option_ids || unit_option_ids) AS id
-         FROM selection_criterion_conditions WHERE criterion_id = $1`,
-      [criterionId],
-    );
-    const previousCatalog = await this.dataSource.query<{ id: string }[]>(
-      `SELECT DISTINCT unnest(catalog_ids) AS id
-         FROM selection_criterion_conditions WHERE criterion_id = $1`,
-      [criterionId],
-    );
-    const def = await this.validate(
-      dto,
-      new Set(previous.map((r) => r.id)),
-      new Set(previousCatalog.map((r) => r.id)),
-    );
+    const kept = await this.keptSets(this.dataSource, criterionId);
+    const def = await this.validate(dto, kept.options, kept.catalog);
     const userName = await resolveUserName(this.dataSource, actor.userId);
-    await this.dataSource.transaction(async (m) => {
-      const version = await this.lockVersion(m, criterionId);
-      if (version !== dto.expectedVersion) {
-        throw new ConflictException(
-          'El criterio cambió mientras se editaba. Recarga y vuelve a intentar.',
-        );
-      }
-      await m.query(
-        `UPDATE selection_criteria
-            SET name = $2, description = $3, phase = $4, kind = $5, weight = $6,
-                combination = $7, sort_order = COALESCE($8, sort_order),
-                version = version + 1, definition_version = definition_version + 1,
-                updated_by = $9, updated_at = now()
-          WHERE criterion_id = $1`,
-        [
-          criterionId,
-          def.name,
-          def.description,
-          def.phase,
-          def.kind,
-          def.weight,
-          def.combination,
-          def.sortOrder ?? null,
-          actor.userId,
-        ],
-      );
-      await m.query(
-        `DELETE FROM selection_criterion_conditions WHERE criterion_id = $1`,
-        [criterionId],
-      );
-      await m.query(
-        `DELETE FROM selection_criterion_departments WHERE criterion_id = $1`,
-        [criterionId],
-      );
-      await m.query(
-        `DELETE FROM selection_criterion_crops WHERE criterion_id = $1`,
-        [criterionId],
-      );
-      await this.writeChildren(m, criterionId, def);
-      await this.writeRevision(m, criterionId, version + 1, actor, userName);
-    });
+    await this.dataSource.transaction((m) =>
+      this.replaceCriterion(
+        m,
+        criterionId,
+        def,
+        dto.expectedVersion,
+        actor,
+        userName,
+        null,
+      ),
+    );
     return this.get(criterionId);
+  }
+
+  /**
+   * Opciones y valores de catálogo que el criterio ya usaba: siguen valiendo
+   * aunque se hayan archivado o borrado después; si no, ningún `PUT` sobre él
+   * pasaría la validación.
+   */
+  async keptSets(
+    db: Db,
+    criterionId: string,
+  ): Promise<{ options: Set<string>; catalog: Set<string> }> {
+    const [previous, previousCatalog] = await Promise.all([
+      db.query<{ id: string }[]>(
+        `SELECT DISTINCT unnest(option_ids || unit_option_ids) AS id
+           FROM selection_criterion_conditions WHERE criterion_id = $1`,
+        [criterionId],
+      ),
+      db.query<{ id: string }[]>(
+        `SELECT DISTINCT unnest(catalog_ids) AS id
+           FROM selection_criterion_conditions WHERE criterion_id = $1`,
+        [criterionId],
+      ),
+    ]);
+    return {
+      options: new Set(previous.map((r) => r.id)),
+      catalog: new Set(previousCatalog.map((r) => r.id)),
+    };
+  }
+
+  /** Inserta el criterio (versión 1) y su revisión; devuelve su id. */
+  async insertCriterion(
+    m: EntityManager,
+    def: NormalizedDefinition,
+    actor: Actor,
+    userName: string,
+    draft: DraftSource | null,
+  ): Promise<string> {
+    const sortOrder =
+      def.sortOrder ??
+      (
+        await m.query<{ n: number }[]>(
+          `SELECT COALESCE(max(sort_order), 0) + 1 AS n FROM selection_criteria`,
+        )
+      )[0].n;
+    const sensitive = await this.definitionSensitive(m, def);
+    const [row] = await m.query<{ criterion_id: string }[]>(
+      `INSERT INTO selection_criteria
+         (name, description, phase, kind, weight, combination, sort_order,
+          version, created_by, updated_by, ever_sensitive)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $8, $9)
+       RETURNING criterion_id`,
+      [
+        def.name,
+        def.description,
+        def.phase,
+        def.kind,
+        def.weight,
+        def.combination,
+        sortOrder,
+        actor.userId,
+        sensitive,
+      ],
+    );
+    await this.writeChildren(m, row.criterion_id, def);
+    await this.writeRevision(m, row.criterion_id, 1, actor, userName, draft);
+    return row.criterion_id;
+  }
+
+  /**
+   * Reemplaza la definición (sube versión y definición). La marca
+   * `ever_sensitive` se enciende si la definición anterior **o** la nueva es
+   * sensible, y la anterior se lee antes de borrar las condiciones (D116-9).
+   */
+  async replaceCriterion(
+    m: EntityManager,
+    criterionId: string,
+    def: NormalizedDefinition,
+    expectedVersion: number,
+    actor: Actor,
+    userName: string,
+    draft: DraftSource | null,
+  ): Promise<void> {
+    const version = await this.lockVersion(m, criterionId);
+    if (version !== expectedVersion) {
+      throw new ConflictException(
+        'El criterio cambió mientras se editaba. Recarga y vuelve a intentar.',
+      );
+    }
+    const sensitive =
+      (await this.storedSensitive(m, criterionId)) ||
+      (await this.definitionSensitive(m, def));
+    await m.query(
+      `UPDATE selection_criteria
+          SET name = $2, description = $3, phase = $4, kind = $5, weight = $6,
+              combination = $7, sort_order = COALESCE($8, sort_order),
+              version = version + 1, definition_version = definition_version + 1,
+              ever_sensitive = ever_sensitive OR $10,
+              updated_by = $9, updated_at = now()
+        WHERE criterion_id = $1`,
+      [
+        criterionId,
+        def.name,
+        def.description,
+        def.phase,
+        def.kind,
+        def.weight,
+        def.combination,
+        def.sortOrder ?? null,
+        actor.userId,
+        sensitive,
+      ],
+    );
+    await m.query(
+      `DELETE FROM selection_criterion_conditions WHERE criterion_id = $1`,
+      [criterionId],
+    );
+    await m.query(
+      `DELETE FROM selection_criterion_departments WHERE criterion_id = $1`,
+      [criterionId],
+    );
+    await m.query(
+      `DELETE FROM selection_criterion_crops WHERE criterion_id = $1`,
+      [criterionId],
+    );
+    await this.writeChildren(m, criterionId, def);
+    await this.writeRevision(
+      m,
+      criterionId,
+      version + 1,
+      actor,
+      userName,
+      draft,
+    );
+  }
+
+  /** ¿La definición normalizada usa un dato sensible (pregunta o campo)? */
+  async definitionSensitive(
+    db: Db,
+    def: NormalizedDefinition,
+  ): Promise<boolean> {
+    if (
+      def.conditions.some(
+        (c) => c.field !== null && !!recordFieldDef(c.field)?.isSensitive,
+      )
+    ) {
+      return true;
+    }
+    const questionIds = uniq(def.conditions.flatMap((c) => c.questionIds));
+    if (questionIds.length === 0) return false;
+    const rows = await db.query<{ n: number }[]>(
+      `SELECT 1 AS n FROM questions
+        WHERE question_id = ANY($1::uuid[]) AND is_sensitive LIMIT 1`,
+      [questionIds],
+    );
+    return rows.length > 0;
+  }
+
+  /** ¿Lo que el criterio tiene guardado hoy usa un dato sensible? */
+  async storedSensitive(db: Db, criterionId: string): Promise<boolean> {
+    const fields = await db.query<{ field: string }[]>(
+      `SELECT field FROM selection_criterion_conditions
+        WHERE criterion_id = $1 AND source = 'field'`,
+      [criterionId],
+    );
+    if (fields.some((f) => recordFieldDef(f.field)?.isSensitive)) return true;
+    const rows = await db.query<{ n: number }[]>(
+      `SELECT 1 AS n
+         FROM selection_criterion_condition_questions cq
+         JOIN selection_criterion_conditions c ON c.condition_id = cq.condition_id
+         JOIN questions q ON q.question_id = cq.question_id
+        WHERE c.criterion_id = $1 AND q.is_sensitive LIMIT 1`,
+      [criterionId],
+    );
+    return rows.length > 0;
   }
 
   /**
@@ -702,7 +898,7 @@ export class SelectionCriteriaService {
     return this.get(criterionId);
   }
 
-  private async lockVersion(m: EntityManager, criterionId: string) {
+  async lockVersion(m: EntityManager, criterionId: string) {
     const [row] = await m.query<{ version: number }[]>(
       `SELECT version FROM selection_criteria WHERE criterion_id = $1 FOR UPDATE`,
       [criterionId],
@@ -768,6 +964,7 @@ export class SelectionCriteriaService {
     version: number,
     actor: Actor,
     userName: string,
+    draft: DraftSource | null = null,
   ) {
     const [c] = await m.query<
       {
@@ -833,6 +1030,8 @@ export class SelectionCriteriaService {
       archived: c.archived_at !== null,
       departmentIds: scope[0].department_ids,
       cropIds: scope[0].crop_ids,
+      // D116-8: de qué borrador salió; `null` en toda escritura directa.
+      draft,
       conditions: conditions.map((x) => ({
         source: x.source,
         field: x.field,
@@ -936,10 +1135,11 @@ export class SelectionCriteriaService {
   }
 
   /** Reglas de "Operadores por tipo de pregunta" (C03). Lanza 400 con el motivo. */
-  private async validate(
+  async validate(
     dto: CriterionDefinitionDto,
     keptOptionIds: Set<string> = new Set(),
     keptCatalogIds: Set<string> = new Set(),
+    db: Db = this.dataSource,
   ): Promise<NormalizedDefinition> {
     const bad = (message: string) => new BadRequestException(message);
     if (dto.kind === 'exclusion' && dto.weight === 'desirable') {
@@ -949,7 +1149,7 @@ export class SelectionCriteriaService {
     const departmentIds = uniq(dto.departmentIds);
     const cropIds = uniq(dto.cropIds);
     if (departmentIds.length) {
-      const found = await this.dataSource.query<{ id: string }[]>(
+      const found = await db.query<{ id: string }[]>(
         `SELECT department_id AS id FROM departments WHERE department_id = ANY($1::uuid[])`,
         [departmentIds],
       );
@@ -958,7 +1158,7 @@ export class SelectionCriteriaService {
       }
     }
     if (cropIds.length) {
-      const found = await this.dataSource.query<{ id: string }[]>(
+      const found = await db.query<{ id: string }[]>(
         `SELECT crop_id AS id FROM types_of_crops WHERE crop_id = ANY($1::uuid[])`,
         [cropIds],
       );
@@ -971,7 +1171,7 @@ export class SelectionCriteriaService {
         (c.source ?? 'question') === 'question' ? (c.questionIds ?? []) : [],
       ),
     );
-    const questions = await this.dataSource.query<
+    const questions = await db.query<
       {
         question_id: string;
         type_name: string;
@@ -1009,7 +1209,7 @@ export class SelectionCriteriaService {
       );
       if (wanted.length === 0) continue;
       const { table, id } = CATALOG_TABLES[catalog];
-      const found = await this.dataSource.query<{ id: string }[]>(
+      const found = await db.query<{ id: string }[]>(
         `SELECT ${id} AS id FROM ${table} WHERE ${id} = ANY($1::uuid[])`,
         [wanted],
       );
