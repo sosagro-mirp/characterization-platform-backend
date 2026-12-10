@@ -1,15 +1,23 @@
 import './instrument';
 
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
+import { configureTrustProxy } from './trust-proxy';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+  });
   app.useLogger(app.get(Logger));
+
+  // IP real del cliente detrás de los proxies de Railway (ver trust-proxy.ts):
+  // el ThrottlerGuard cuenta las peticiones por req.ip.
+  configureTrustProxy(app);
 
   // Security headers
   app.use(helmet());

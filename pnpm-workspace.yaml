@@ -24,3 +24,12 @@ allowBuilds:
   '@sentry/node-cpu-profiler': true
   bcrypt: true
   unrs-resolver: true
+
+# Parches de seguridad de dependencias indirectas (rama bug/backend-deps-vulnerabilities,
+# 2026-12-10). Solo se fuerzan versiones dentro de la MISMA versión mayor que piden sus
+# paquetes padre; los saltos de mayor (glob, minimatch, unzipper y uuid de exceljs/typeorm)
+# quedan documentados en spec/backlog.md como no explotables en el uso actual.
+overrides:
+  'cross-spawn@>=7.0.0 <7.1.1': ^7.1.2
+  'brace-expansion@<1.1.21': ^1.1.22
+  'brace-expansion@>=2.0.0 <2.1.7': ^2.1.8
