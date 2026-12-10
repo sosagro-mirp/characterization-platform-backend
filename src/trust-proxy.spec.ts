@@ -3,6 +3,8 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import type { Request } from 'express';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import request from 'supertest';
 import {
   RAILWAY_PROXY_HOPS,
@@ -110,5 +112,12 @@ describe('trust proxy con la cadena de Railway', () => {
     expect((await hit('10.0.0.1')).status).toBe(429);
     // Otro cliente detrás del mismo proxy no hereda el cupo agotado.
     expect((await hit('10.0.0.2')).status).toBe(200);
+  });
+});
+
+describe('bootstrap', () => {
+  it('main.ts aplica configureTrustProxy a la aplicación', () => {
+    const main = readFileSync(join(__dirname, 'main.ts'), 'utf8');
+    expect(main).toMatch(/^\s*configureTrustProxy\(app\);/m);
   });
 });

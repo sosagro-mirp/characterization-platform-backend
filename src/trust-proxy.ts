@@ -11,6 +11,12 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
  * que el propio cliente anteponga en `x-forwarded-for` queda a la izquierda y se
  * ignora. Sin `trust proxy`, `req.ip` era la IP del proxy interno y el
  * `ThrottlerGuard` repartía a todos los usuarios en unos pocos cupos compartidos.
+ *
+ * Límites (auditoría 143): si Railway agrega un salto, `req.ip` pasa a ser la IP
+ * del borde (vuelven los cupos compartidos, sin falseo). Si quita uno, o si una
+ * petición entra por la red privada de Railway sin pasar por el borde (solo otro
+ * servicio del mismo proyecto puede hacerlo), la IP se puede falsear con
+ * `X-Forwarded-For`. Un `TRUST_PROXY_HOPS` inválido impide arrancar el backend.
  */
 export const RAILWAY_PROXY_HOPS = 2;
 
