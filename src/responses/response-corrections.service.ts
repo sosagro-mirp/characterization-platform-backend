@@ -343,6 +343,43 @@ export class ResponseCorrectionsService {
     });
   }
 
+  /** `GET /surveys/:id/corrections` — historial, del más reciente al más antiguo. */
+  async list(
+    surveyId: string,
+    viaApiKey: boolean,
+  ): Promise<{
+    surveyId: string;
+    correctionRevision: number;
+    items: CorrectionEventView[];
+  }> {
+    const [survey] = await this.dataSource.query<
+      { correction_revision: number }[]
+    >(`SELECT correction_revision FROM surveys WHERE survey_id = $1`, [
+      surveyId,
+    ]);
+    if (!survey) throw new NotFoundException('Survey not found');
+
+    const rows = await this.dataSource.query<
+      Parameters<typeof toEventView>[0][]
+    >(
+      `SELECT e.event_id, e.revision, e.question_id, q.text AS question_text,
+              t.name AS question_type, q.system_field, q.is_sensitive,
+              e."before", e."after", e.reason, e.change_request_id,
+              e.user_name, e.created_at
+         FROM response_correction_events e
+         JOIN questions q ON q.question_id = e.question_id
+         JOIN types_of_questions t ON t.type_id = q.type_id
+        WHERE e.survey_id = $1
+        ORDER BY e.revision DESC`,
+      [surveyId],
+    );
+    return {
+      surveyId,
+      correctionRevision: survey.correction_revision,
+      items: rows.map((row) => toEventView(row, viaApiKey)),
+    };
+  }
+
   /** Campos del tipo + opciones de la pregunta, vigentes y con «Otros» bien usado. */
   private async validateAnswer(
     manager: EntityManager,

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   Param,
   Patch,
@@ -29,6 +30,20 @@ import { ResponseCorrectionsService } from './response-corrections.service';
 @Controller('surveys')
 export class SurveyCorrectionsController {
   constructor(private readonly corrections: ResponseCorrectionsService) {}
+
+  @Get(':surveyId/corrections')
+  @ApiOperation({
+    summary: 'Historial de correcciones de una encuesta (más reciente primero)',
+    description:
+      'Solo ADMIN y RESEARCHER. Con API key no se envía el autor y los valores ' +
+      'de preguntas sensibles o de «Otros» salen redactados (`valuesRedacted`).',
+  })
+  list(
+    @Param('surveyId', new ParseUUIDPipe()) surveyId: string,
+    @Req() req: { apiKey?: unknown },
+  ) {
+    return this.corrections.list(surveyId, !!req.apiKey);
+  }
 
   @Patch(':surveyId/responses/:questionId')
   @HttpCode(200)
