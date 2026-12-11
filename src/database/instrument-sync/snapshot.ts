@@ -39,6 +39,8 @@ const TABLES_TO_CLEAR = [
   // `surveys`, así que se vacían antes que ella.
   'farmer_client_aliases',
   'entity_field_discrepancies',
+  // Spec 118 — historial de correcciones: depende de `surveys` y de `questions`.
+  'response_correction_events',
   'surveys_instruments',
   'campaign_sessions_crops',
   'step_conditions',

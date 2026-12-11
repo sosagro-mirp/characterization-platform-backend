@@ -4,6 +4,10 @@ import { createHash } from 'crypto';
 import * as ExcelJS from 'exceljs';
 import { DataSource, Repository } from 'typeorm';
 import { isCountableSurvey } from '../coverage/coverage-calculator';
+import {
+  CORRECTED_QUESTIONS_HEADER,
+  correctedQuestionKeys,
+} from '../responses/corrected-farms';
 import { addCoverageSheets } from './coverage-sheets';
 import {
   cellValue,
@@ -524,6 +528,8 @@ export class ProductionUnitsExportService {
     const attachCount = new Map(
       attachments.map((a) => [`${a.survey_id}|${a.question_id}`, a.n]),
     );
+    // Spec 118 (D12) — preguntas corregidas tras sincronizar, por encuesta.
+    const corrected = await correctedQuestionKeys(this.dataSource, surveyIds);
 
     for (const instrument of instruments) {
       const qs: QuestionMeta[] = questions
@@ -557,6 +563,8 @@ export class ProductionUnitsExportService {
         'Encuesta',
         'Fecha',
         ...uniqueHeaders(questionHeaders(visible)),
+        // Al final, para no mover ninguna columna existente (spec 118, D12).
+        CORRECTED_QUESTIONS_HEADER,
       ];
       const ws = this.sheet(wb, name, header);
       for (const p of used) {
@@ -580,6 +588,12 @@ export class ProductionUnitsExportService {
               ? [value, unitCellValue(rows)]
               : [value];
           }),
+          visible
+            .filter((q) =>
+              corrected.has(`${p.survey.survey_id}|${q.questionId}`),
+            )
+            .map((q) => q.text)
+            .join('; '),
         ]);
       }
 

@@ -21,4 +21,7 @@ export class PollsterSurveyResponseRowDto {
   optionText: string | null;
   @ApiProperty()
   hasAttachment: boolean;
+  /** Spec 118 — la respuesta fue corregida tras sincronizar (sin historial). */
+  @ApiProperty()
+  corrected: boolean;
 }

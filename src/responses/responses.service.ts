@@ -12,6 +12,7 @@ import {
   MediaAttachment,
   MediaAttachmentStatus,
 } from 'src/media-attachments/entities/media-attachment.entity';
+import { checkNumericWithUnit, checkOptionBelongs } from './answer-validation';
 import { CreateResponseDto } from './dto/create-response.dto';
 import { Response } from './entities/response.entity';
 import { resolveOtherAnswer } from './other-option';
@@ -234,13 +235,9 @@ export class ResponsesService {
       throw new NotFoundException('Question not found');
     }
 
-    if (
-      question.type?.name === 'numeric_with_unit' &&
-      (numericValue === undefined || numericValue === null || !optionId)
-    ) {
-      throw new BadRequestException(
-        'numeric_with_unit questions require both numericValue and optionId',
-      );
+    const unitProblem = checkNumericWithUnit(question, numericValue, optionId);
+    if (unitProblem) {
+      throw new BadRequestException(unitProblem);
     }
 
     let option: OptionQuestion | null = null;
@@ -252,10 +249,9 @@ export class ResponsesService {
         throw new NotFoundException('Option not found');
       }
 
-      if (option.question.questionId !== question.questionId) {
-        throw new BadRequestException(
-          'Option does not belong to the provided question',
-        );
+      const belongsProblem = checkOptionBelongs(option, question);
+      if (belongsProblem) {
+        throw new BadRequestException(belongsProblem);
       }
     }
 
