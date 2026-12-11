@@ -22,6 +22,7 @@ import {
 } from 'src/farmers/document-id';
 import { Instrument } from 'src/instruments/entities/instrument.entity';
 import { MediaAttachmentStatus } from 'src/media-attachments/entities/media-attachment.entity';
+import { notCorrectableReason } from 'src/responses/correction-rules';
 import { Response } from 'src/responses/entities/response.entity';
 import { Town } from 'src/towns/entities/town.entity';
 import { TypeOfCrop } from 'src/types-of-crops/entities/type-of-crop.entity';
@@ -1096,6 +1097,9 @@ export class SurveysService {
         optionText: r.option?.text ?? null,
         // Spec 118 — la respuesta fue corregida después de sincronizar.
         corrected: correctedQuestionIds.has(r.question.questionId),
+        // Spec 118 — el panel solo ofrece «Corregir» donde el servidor lo admitiría.
+        // No entra en la lista blanca del POLLSTER (no corrige).
+        correctable: notCorrectableReason(r.question) === null,
         // Spec 89 — la respuesta "Otros" lleva su texto en textValue.
         isOther: r.option?.isOther ?? false,
         hasAttachment: uploadedAttachment !== null,

@@ -293,18 +293,54 @@ export class FarmerExtractionService {
     const items: CorrectionDiscrepancyItem[] = [];
 
     // Q9 = false: el respondiente no es el productor y sus datos viven en la encuesta.
+    // Solo si la corrección los cambió, y con SQL directo: `manager.update` sobre
+    // `Survey` también pondría `updated_at`, que es la fecha de sincronización (D8).
     if (!after.respondentIsProducer) {
-      await this.persistRespondentData(manager, surveyId, after.fieldMap);
+      const keys = [
+        'farmer.name',
+        'farmer.phone',
+        'farmer.documentId',
+        'farmer.email',
+      ];
+      if (keys.some((k) => before.fieldMap[k] !== after.fieldMap[k])) {
+        const pick = (k: string) =>
+          (after.fieldMap[k] as string | undefined) || null;
+        await manager.query(
+          `UPDATE surveys SET
+             respondent_name = COALESCE($2, respondent_name),
+             respondent_phone = COALESCE($3, respondent_phone),
+             respondent_document_id = COALESCE($4, respondent_document_id),
+             respondent_email = COALESCE($5, respondent_email)
+           WHERE survey_id = $1`,
+          [
+            surveyId,
+            pick('farmer.name'),
+            pick('farmer.phone'),
+            pick('farmer.documentId'),
+            pick('farmer.email'),
+          ],
+        );
+      }
     }
 
     const farmer = await manager.findOne(Farmer, {
       where: { id: survey.farmer_id },
     });
     if (farmer) {
+      const changedFarmer = changedSubmittedValues(before.farmer, after.farmer);
       const candidates = planCorrectionDiscrepancies(
         'farmer',
         this.pickValues(farmer, FARMER_COMPLETABLE_FIELDS),
-        changedSubmittedValues(before.farmer, after.farmer),
+        changedFarmer,
+      );
+      await this.closeStaleDiscrepancies(
+        manager,
+        surveyId,
+        'farmer',
+        farmer.id,
+        Object.keys(changedFarmer).filter(
+          (f) => !candidates.some((c) => c.field === f),
+        ),
       );
       for (const candidate of candidates) {
         items.push({
@@ -327,6 +363,9 @@ export class FarmerExtractionService {
         this.pickValues(farm, FARM_COMPLETABLE_FIELDS),
         changedFields,
       );
+      const staleFarmFields = Object.keys(changedFields).filter(
+        (f) => !candidates.some((c) => c.field === f),
+      );
       if (
         typeof submittedName === 'string' &&
         valuesDiffer('name', farm.name, submittedName)
@@ -339,6 +378,19 @@ export class FarmerExtractionService {
           submittedValue: submittedName,
         });
       }
+      if (
+        typeof submittedName === 'string' &&
+        !candidates.some((c) => c.field === 'name')
+      ) {
+        staleFarmFields.push('name');
+      }
+      await this.closeStaleDiscrepancies(
+        manager,
+        surveyId,
+        'farm',
+        farm.farmId,
+        staleFarmFields,
+      );
       for (const candidate of candidates) {
         items.push({
           entityType: 'farm',
@@ -354,6 +406,28 @@ export class FarmerExtractionService {
       surveyId,
       items,
       after.responseIdBySystemField,
+    );
+  }
+
+  /**
+   * Una corrección que deja el valor de la encuesta igual al de la ficha vuelve
+   * obsoleta una discrepancia abierta de ese campo (invitaría a aplicar el dato
+   * que se acaba de corregir): se cierra como descartada, sin autor.
+   */
+  private async closeStaleDiscrepancies(
+    manager: EntityManager,
+    surveyId: string,
+    entityType: 'farmer' | 'farm',
+    entityId: string,
+    fields: string[],
+  ): Promise<void> {
+    if (fields.length === 0) return;
+    await manager.query(
+      `UPDATE entity_field_discrepancies
+          SET status = 'dismissed', resolved_at = now(), resolved_by = NULL
+        WHERE status = 'open' AND survey_id = $1 AND entity_type = $2
+          AND COALESCE(farmer_id, farm_id) = $3 AND field = ANY($4::varchar[])`,
+      [surveyId, entityType, entityId, fields],
     );
   }
 

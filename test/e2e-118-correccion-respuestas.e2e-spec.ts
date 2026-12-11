@@ -44,6 +44,7 @@ interface ResponseRow {
   optionText: string | null;
   isOther?: boolean;
   corrected?: boolean;
+  correctable?: boolean;
 }
 interface ResponsesBody {
   surveyId: string;
@@ -132,6 +133,8 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
   let sEmpty: string;
   let sPublic: string;
   let sConc: string;
+  let sQ9: string;
+  let sStale: string;
   let ageResponseId: string;
 
   const http = () => request(app.getHttpServer());
@@ -391,6 +394,9 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
     q.age = await addQuestion(sectionId, 'numeric', 'Edad', {
       systemField: 'farmer.age',
     });
+    q.resp = await addQuestion(sectionId, 'yes_no', 'Es el productor', {
+      systemField: 'farmer.isRespondent',
+    });
 
     o.s1 = await addOption(q.single, 'S1');
     o.s2 = await addOption(q.single, 'S2');
@@ -438,6 +444,21 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
     await addResponse(sMain, q.sensitive, { text: 'sensible original' });
     await addResponse(sMain, q.crit, { bool: false });
     ageResponseId = await addResponse(sMain, q.age, { num: 40 });
+
+    // Encuesta con Q9 = false (el respondiente no es el productor), para C10.
+    sQ9 = await addSurvey({ extracted: true });
+    await addResponse(sQ9, q.resp, { bool: false });
+    await addResponse(sQ9, q.text, { text: 'respondiente aparte' });
+    await addResponse(sQ9, q.age, { num: 40 });
+    // Encuesta con una discrepancia abierta que la corrección vuelve obsoleta.
+    sStale = await addSurvey({ extracted: true });
+    await addResponse(sStale, q.age, { num: 45 });
+    await ds.query(
+      `INSERT INTO entity_field_discrepancies
+         (entity_type, farmer_id, field, system_field, current_value, submitted_value, survey_id)
+       VALUES ('farmer', $1, 'age', 'farmer.age', '40'::jsonb, '45'::jsonb, $2)`,
+      [farmerId, sStale],
+    );
 
     // Encuesta sin respuestas, una pública y una para la cola.
     sEmpty = await addSurvey();
@@ -869,6 +890,26 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
     });
   });
 
+  describe('C10 (Q9 = false) — corregir no cambia syncedAt', () => {
+    it('una encuesta con respondiente aparte conserva su fecha de sincronización', async () => {
+      const before = (await responses(sQ9)).syncedAt;
+      await correct(sQ9, q.age, { numericValue: 41 });
+      expect((await responses(sQ9)).syncedAt).toBe(before);
+    });
+  });
+
+  describe('Discrepancia obsoleta tras la corrección', () => {
+    it('al coincidir con la ficha, la discrepancia abierta se cierra', async () => {
+      await correct(sStale, q.age, { numericValue: 40 });
+      const rows = await ds.query<{ status: string }[]>(
+        `SELECT status FROM entity_field_discrepancies
+          WHERE survey_id = $1 AND field = 'age'`,
+        [sStale],
+      );
+      expect(rows).toEqual([{ status: 'dismissed' }]);
+    });
+  });
+
   describe('C11 — preguntas y encuestas no corregibles', () => {
     const expectNotAllowed = async (surveyId: string, questionId: string) => {
       const res = await patch(surveyId, questionId, {
@@ -936,6 +977,17 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
       expect(rowsOf(body, q.identity)[0].corrected).toBe(false);
     });
 
+    it('ADMIN recibe `correctable`: false en identidad, archivada y multimedia', async () => {
+      const body = (await responses(sMain, auth('admin'))) as ResponsesBody & {
+        responses: (ResponseRow & { correctable?: boolean })[];
+      };
+      const flag = (qid: string) =>
+        body.responses.find((r) => r.questionId === qid)?.correctable;
+      expect(flag(q.text)).toBe(true);
+      expect(flag(q.identity)).toBe(false);
+      expect(flag(q.archived)).toBe(false);
+    });
+
     it('el POLLSTER dueño también, sin historial', async () => {
       const body = await responses(sMain, auth('pollster'));
       expect(body.correctionRevision).toBeGreaterThan(0);
@@ -944,6 +996,7 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
       for (const row of body.responses) {
         expect(row).not.toHaveProperty('before');
         expect(row).not.toHaveProperty('reason');
+        expect(row).not.toHaveProperty('correctable');
       }
     });
   });
