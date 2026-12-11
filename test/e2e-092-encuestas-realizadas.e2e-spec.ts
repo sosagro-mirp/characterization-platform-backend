@@ -692,7 +692,7 @@ describe('spec-092 — encuestas realizadas del encuestador (e2e)', () => {
       }
     });
 
-    it('TC-092-X · lista blanca exacta: el encuestador recibe solo los 12 campos del spec', async () => {
+    it('TC-092-X · lista blanca exacta: el encuestador recibe solo los 12 campos del spec 92 más `corrected` (spec 118)', async () => {
       const body = await getResponses(pollsterAToken, ownMediaSurveyId);
       expect(body.responses.length).toBeGreaterThan(0);
       for (const row of body.responses) {
@@ -710,6 +710,8 @@ describe('spec-092 — encuestas realizadas del encuestador (e2e)', () => {
             'booleanValue',
             'optionText',
             'hasAttachment',
+            // Spec 118 (C13): única adición a la lista blanca.
+            'corrected',
           ].sort(),
         );
       }

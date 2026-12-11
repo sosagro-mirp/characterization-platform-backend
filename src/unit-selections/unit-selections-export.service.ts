@@ -11,6 +11,10 @@ import {
 import { CriteriaMatrixService } from '../selection-criteria/criteria-matrix.service';
 import { VERDICT_LABEL } from '../selection-criteria/criteria-workbook';
 import type { SelectionStatus } from './entities/farm-selection.entity';
+import {
+  CORRECTED_FARM_HEADER,
+  farmsWithCorrections,
+} from '../responses/corrected-farms';
 import { SELECTION_TARGET } from './unit-selections.service';
 
 // Spec 99, Fase 3 — Excel del resultado de la selección: decisiones con motivo
@@ -101,6 +105,11 @@ export class UnitSelectionsExportService {
       }
     }
 
+    // Spec 118 (D12) — fincas con respuestas corregidas tras sincronizar.
+    const corrected = await farmsWithCorrections(
+      this.dataSource,
+      decisions.map((d) => d.farm_id),
+    );
     const buffer = await this.buildWorkbook(
       decisions,
       this.criteria ? verdicts : null,
@@ -108,6 +117,7 @@ export class UnitSelectionsExportService {
       farmCount,
       filters,
       actor,
+      corrected,
     );
     await this.logs.save(
       this.logs.create({
@@ -130,6 +140,7 @@ export class UnitSelectionsExportService {
     farmCount: number,
     filters: Record<string, unknown>,
     actor: ExportActor,
+    corrected: Set<string> = new Set(),
   ): Promise<Buffer> {
     const wb = new ExcelJS.Workbook();
     wb.created = new Date();
@@ -147,6 +158,8 @@ export class UnitSelectionsExportService {
       ...(verdicts
         ? ['Preselección (criterios)', 'Selección (criterios)']
         : []),
+      // Al final, para no mover ninguna columna existente (spec 118, D12).
+      CORRECTED_FARM_HEADER,
     ]);
     for (const d of decisions) {
       sheet.addRow([
@@ -160,6 +173,7 @@ export class UnitSelectionsExportService {
         d.version,
         d.updated_at,
         ...(verdicts ? (verdicts.get(d.farm_id) ?? ['', '']) : []),
+        corrected.has(d.farm_id) ? 'Sí' : 'No',
       ]);
     }
 

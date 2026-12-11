@@ -22,6 +22,7 @@ import {
 } from 'src/farmers/document-id';
 import { Instrument } from 'src/instruments/entities/instrument.entity';
 import { MediaAttachmentStatus } from 'src/media-attachments/entities/media-attachment.entity';
+import { notCorrectableReason } from 'src/responses/correction-rules';
 import { Response } from 'src/responses/entities/response.entity';
 import { Town } from 'src/towns/entities/town.entity';
 import { TypeOfCrop } from 'src/types-of-crops/entities/type-of-crop.entity';
@@ -1062,6 +1063,16 @@ export class SurveysService {
       .addOrderBy('question.order', 'ASC')
       .getMany();
 
+    // Spec 118 — preguntas de esta encuesta que tienen al menos una corrección.
+    const correctedQuestionIds = new Set(
+      (
+        await this.responsesRepository.query<{ question_id: string }[]>(
+          `SELECT DISTINCT question_id FROM response_correction_events WHERE survey_id = $1`,
+          [surveyId],
+        )
+      ).map((e) => e.question_id),
+    );
+
     const rows = responses.map((r) => {
       // Adjunto subido con éxito — no basta con que exista una fila: el spec
       // 85 deja filas 'pending'/'failed' que nunca deben contar como evidencia.
@@ -1084,6 +1095,11 @@ export class SurveysService {
         numericValue: r.numericValue ?? null,
         booleanValue: r.booleanValue ?? null,
         optionText: r.option?.text ?? null,
+        // Spec 118 — la respuesta fue corregida después de sincronizar.
+        corrected: correctedQuestionIds.has(r.question.questionId),
+        // Spec 118 — el panel solo ofrece «Corregir» donde el servidor lo admitiría.
+        // No entra en la lista blanca del POLLSTER (no corrige).
+        correctable: notCorrectableReason(r.question) === null,
         // Spec 89 — la respuesta "Otros" lleva su texto en textValue.
         isOther: r.option?.isOther ?? false,
         hasAttachment: uploadedAttachment !== null,
@@ -1107,6 +1123,9 @@ export class SurveysService {
         ? { cropId: survey.crop.cropId, name: survey.crop.name }
         : null,
       syncedAt: survey.updatedAt.toISOString(),
+      // Spec 118 — revisión de correcciones: el cliente la devuelve como
+      // `expectedRevision` al corregir. Aditivo y visible para todos los roles.
+      correctionRevision: survey.correctionRevision,
       // D2 — lista BLANCA: al POLLSTER solo le llegan estos 12 campos, elegidos
       // uno a uno. Un campo nuevo en `rows` (p. ej. attachmentId del spec 85)
       // no le llega por omisión.
@@ -1125,6 +1144,7 @@ export class SurveysService {
               booleanValue: row.booleanValue,
               optionText: row.optionText,
               hasAttachment: row.hasAttachment,
+              corrected: row.corrected,
             }),
           )
         : rows,

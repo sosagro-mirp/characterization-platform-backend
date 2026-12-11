@@ -19,6 +19,7 @@ import {
 } from 'src/farmer-farms/farm-links';
 import type { FarmerFarmRole } from 'src/farmer-farms/entities/farmer-farm.entity';
 import { pickFarmCrop } from 'src/farmer-farms/pick-farm-crop';
+import { Response } from 'src/responses/entities/response.entity';
 import { Survey } from 'src/surveys/entities/survey.entity';
 import type { ExtractionStatus } from 'src/surveys/entities/survey.entity';
 import { Town } from 'src/towns/entities/town.entity';
@@ -43,12 +44,31 @@ import {
   upsertDocumentCollision,
 } from './document-collision';
 import {
+  changedSubmittedValues,
   chooseFarm,
   FieldDiscrepancyCandidate,
+  planCorrectionDiscrepancies,
+  valuesDiffer,
   isExtractable,
   planFieldChanges,
   roleFromProfiles,
 } from './extraction-plan';
+
+/** Spec 118 — lo que una encuesta aporta a la ficha, antes o después de corregir. */
+export interface SubmittedSnapshot {
+  fieldMap: Record<string, SystemFieldValue>;
+  respondentIsProducer: boolean;
+  farmer: Record<string, unknown>;
+  farm: Record<string, unknown>;
+  responseIdBySystemField: Map<string, string>;
+}
+
+interface CorrectionDiscrepancyItem {
+  entityType: 'farmer' | 'farm';
+  farmerId: string | null;
+  farmId: string | null;
+  candidate: FieldDiscrepancyCandidate;
+}
 
 export type ExtractionTrigger = 'batch' | 'alias' | 'public_process' | 'replay';
 
@@ -181,6 +201,313 @@ export class FarmerExtractionService {
   ): Promise<void> {
     await manager.query("SET LOCAL lock_timeout = '10s'");
     await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+  }
+
+  // ── corrección de respuestas (spec 118) ──────────────────────────────────
+
+  /**
+   * Valores que la encuesta aporta a la ficha del productor y de la finca, con
+   * sus respuestas actuales. Se toma antes y después de corregir una respuesta.
+   */
+  async snapshotSubmitted(
+    manager: EntityManager,
+    surveyId: string,
+  ): Promise<SubmittedSnapshot> {
+    const responses = await manager.find(Response, {
+      where: { survey: { surveyId } },
+      relations: { question: true, option: true },
+    });
+    const { fieldMap } = buildSystemFieldMapWithWarnings(responses);
+    const identity = this.pickFarmerIdentity(fieldMap);
+    const farmValues = await this.submittedFarmValues(
+      manager,
+      fieldMap,
+      null,
+      null,
+    );
+    delete farmValues.townId;
+    return {
+      fieldMap,
+      respondentIsProducer: identity.respondentIsProducer,
+      farmer: this.submittedFarmerValues(fieldMap, identity),
+      farm: {
+        ...farmValues,
+        name: (fieldMap['farm.name'] as string | undefined) ?? undefined,
+      },
+      responseIdBySystemField: this.responseIdsBySystemField(responses),
+    };
+  }
+
+  /**
+   * D9 — tras corregir una respuesta, compara SOLO lo corregido con la ficha y
+   * registra discrepancias `open`; nunca escribe en `farmers`/`farms`, no
+   * completa vacíos ni crea entidades. Corre bajo un SAVEPOINT: un fallo aquí
+   * no deshace la corrección. Devuelve cuántas discrepancias creó o reabrió.
+   */
+  async reevaluateAfterCorrection(
+    manager: EntityManager,
+    surveyId: string,
+    before: SubmittedSnapshot,
+  ): Promise<number> {
+    await manager.query('SAVEPOINT correction_reevaluation');
+    try {
+      const created = await this.reevaluate(manager, surveyId, before);
+      await manager.query('RELEASE SAVEPOINT correction_reevaluation');
+      return created;
+    } catch (err) {
+      await manager.query('ROLLBACK TO SAVEPOINT correction_reevaluation');
+      this.logger.error(
+        `[correction] could not re-evaluate the record of survey=${surveyId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        err instanceof Error ? err.stack : undefined,
+      );
+      return 0;
+    }
+  }
+
+  private async reevaluate(
+    manager: EntityManager,
+    surveyId: string,
+    before: SubmittedSnapshot,
+  ): Promise<number> {
+    const [survey] = await manager.query<
+      {
+        farmer_id: string | null;
+        farm_id: string | null;
+        extraction_status: string | null;
+      }[]
+    >(
+      `SELECT farmer_id, farm_id, extraction_status FROM surveys WHERE survey_id = $1`,
+      [surveyId],
+    );
+    // Sin extracción hecha no hay ficha contra la cual comparar.
+    if (
+      !survey?.farmer_id ||
+      !['done', 'backfilled'].includes(survey.extraction_status ?? '')
+    ) {
+      return 0;
+    }
+
+    const after = await this.snapshotSubmitted(manager, surveyId);
+    const items: CorrectionDiscrepancyItem[] = [];
+
+    // Q9 = false: el respondiente no es el productor y sus datos viven en la encuesta.
+    // Solo si la corrección los cambió, y con SQL directo: `manager.update` sobre
+    // `Survey` también pondría `updated_at`, que es la fecha de sincronización (D8).
+    if (!after.respondentIsProducer) {
+      const keys = [
+        'farmer.name',
+        'farmer.phone',
+        'farmer.documentId',
+        'farmer.email',
+      ];
+      if (keys.some((k) => before.fieldMap[k] !== after.fieldMap[k])) {
+        const pick = (k: string) =>
+          (after.fieldMap[k] as string | undefined) || null;
+        await manager.query(
+          `UPDATE surveys SET
+             respondent_name = COALESCE($2, respondent_name),
+             respondent_phone = COALESCE($3, respondent_phone),
+             respondent_document_id = COALESCE($4, respondent_document_id),
+             respondent_email = COALESCE($5, respondent_email)
+           WHERE survey_id = $1`,
+          [
+            surveyId,
+            pick('farmer.name'),
+            pick('farmer.phone'),
+            pick('farmer.documentId'),
+            pick('farmer.email'),
+          ],
+        );
+      }
+    }
+
+    const farmer = await manager.findOne(Farmer, {
+      where: { id: survey.farmer_id },
+    });
+    if (farmer) {
+      const changedFarmer = changedSubmittedValues(before.farmer, after.farmer);
+      const candidates = planCorrectionDiscrepancies(
+        'farmer',
+        this.pickValues(farmer, FARMER_COMPLETABLE_FIELDS),
+        changedFarmer,
+      );
+      await this.closeStaleDiscrepancies(
+        manager,
+        surveyId,
+        'farmer',
+        farmer.id,
+        Object.keys(changedFarmer).filter(
+          (f) => !candidates.some((c) => c.field === f),
+        ),
+      );
+      for (const candidate of candidates) {
+        items.push({
+          entityType: 'farmer',
+          farmerId: farmer.id,
+          farmId: null,
+          candidate,
+        });
+      }
+    }
+
+    const farm = survey.farm_id
+      ? await manager.findOne(Farm, { where: { farmId: survey.farm_id } })
+      : null;
+    if (farm) {
+      const changed = changedSubmittedValues(before.farm, after.farm);
+      const { name: submittedName, ...changedFields } = changed;
+      const candidates = planCorrectionDiscrepancies(
+        'farm',
+        this.pickValues(farm, FARM_COMPLETABLE_FIELDS),
+        changedFields,
+      );
+      const staleFarmFields = Object.keys(changedFields).filter(
+        (f) => !candidates.some((c) => c.field === f),
+      );
+      if (
+        typeof submittedName === 'string' &&
+        valuesDiffer('name', farm.name, submittedName)
+      ) {
+        candidates.push({
+          entity: 'farm',
+          field: 'name',
+          systemField: 'farm.name',
+          currentValue: farm.name,
+          submittedValue: submittedName,
+        });
+      }
+      if (
+        typeof submittedName === 'string' &&
+        !candidates.some((c) => c.field === 'name')
+      ) {
+        staleFarmFields.push('name');
+      }
+      await this.closeStaleDiscrepancies(
+        manager,
+        surveyId,
+        'farm',
+        farm.farmId,
+        staleFarmFields,
+      );
+      for (const candidate of candidates) {
+        items.push({
+          entityType: 'farm',
+          farmerId: null,
+          farmId: farm.farmId,
+          candidate,
+        });
+      }
+    }
+
+    return this.recordCorrectionDiscrepancies(
+      manager,
+      surveyId,
+      items,
+      after.responseIdBySystemField,
+    );
+  }
+
+  /**
+   * Una corrección que deja el valor de la encuesta igual al de la ficha vuelve
+   * obsoleta una discrepancia abierta de ese campo (invitaría a aplicar el dato
+   * que se acaba de corregir): se cierra como descartada, sin autor (no se pisa un resolutor ya conservado).
+   */
+  private async closeStaleDiscrepancies(
+    manager: EntityManager,
+    surveyId: string,
+    entityType: 'farmer' | 'farm',
+    entityId: string,
+    fields: string[],
+  ): Promise<void> {
+    if (fields.length === 0) return;
+    await manager.query(
+      `UPDATE entity_field_discrepancies
+          SET status = 'dismissed', resolved_at = COALESCE(resolved_at, now())
+        WHERE status = 'open' AND survey_id = $1 AND entity_type = $2
+          AND COALESCE(farmer_id, farm_id) = $3 AND field = ANY($4::varchar[])`,
+      [surveyId, entityType, entityId, fields],
+    );
+  }
+
+  /**
+   * Como `recordDiscrepancies`, pero la corrección sí pisa lo registrado antes
+   * para el mismo campo: una discrepancia ya resuelta (aplicada o descartada)
+   * se reabre con el valor corregido, porque el dato que se resolvió cambió.
+   */
+  private async recordCorrectionDiscrepancies(
+    manager: EntityManager,
+    surveyId: string,
+    items: CorrectionDiscrepancyItem[],
+    responseIdBySystemField: Map<string, string>,
+  ): Promise<number> {
+    let changed = 0;
+    for (const item of items) {
+      const { candidate } = item;
+      const responseId = candidate.systemField
+        ? (responseIdBySystemField.get(candidate.systemField) ?? null)
+        : null;
+      const submitted = JSON.stringify(candidate.submittedValue ?? null);
+      const current = JSON.stringify(candidate.currentValue ?? null);
+      const target = [
+        item.entityType,
+        surveyId,
+        candidate.field,
+        item.farmerId,
+        item.farmId,
+      ];
+      // En un UPDATE ... RETURNING, pg devuelve `[filas, afectadas]`.
+      const [updated] = await manager.query<
+        [{ discrepancy_id: string }[], number]
+      >(
+        `UPDATE entity_field_discrepancies
+            SET current_value = $6::jsonb, submitted_value = $7::jsonb,
+                response_id = COALESCE($8::uuid, response_id), status = 'open'
+          WHERE entity_type = $1::varchar AND survey_id = $2::uuid AND field = $3::varchar
+            AND COALESCE(farmer_id, farm_id) = COALESCE($4::uuid, $5::uuid)
+            AND (status <> 'open' OR submitted_value IS DISTINCT FROM $7::jsonb)
+          RETURNING discrepancy_id`,
+        [...target, current, submitted, responseId],
+      );
+      if (updated.length > 0) {
+        changed += 1;
+        continue;
+      }
+      const inserted = await manager.query<{ discrepancy_id: string }[]>(
+        `INSERT INTO entity_field_discrepancies
+           (entity_type, farmer_id, farm_id, field, system_field, current_value, submitted_value, survey_id, response_id)
+         SELECT $1::varchar, $2::uuid, $3::uuid, $4::varchar, $5::varchar, $6::jsonb, $7::jsonb, $8::uuid, $9::uuid
+          WHERE NOT EXISTS (
+            SELECT 1 FROM entity_field_discrepancies d
+             WHERE d.entity_type = $1::varchar AND d.survey_id = $8::uuid AND d.field = $4::varchar
+               AND COALESCE(d.farmer_id, d.farm_id) = COALESCE($2::uuid, $3::uuid))
+         RETURNING discrepancy_id`,
+        [
+          item.entityType,
+          item.farmerId,
+          item.farmId,
+          candidate.field,
+          candidate.systemField,
+          current,
+          submitted,
+          surveyId,
+          responseId,
+        ],
+      );
+      changed += inserted.length;
+    }
+    return changed;
+  }
+
+  private responseIdsBySystemField(responses: Response[]): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const r of responses) {
+      const raw = r.question?.systemField;
+      const sf = raw ? (canonicalKey(raw) ?? raw) : raw;
+      if (sf && !map.has(sf)) map.set(sf, r.responseId);
+    }
+    return map;
   }
 
   // ── punto de enganche del batch ──────────────────────────────────────────

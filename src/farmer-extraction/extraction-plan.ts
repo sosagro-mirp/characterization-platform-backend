@@ -147,6 +147,43 @@ export function planFieldChanges(
   return { complete, discrepancies };
 }
 
+/**
+ * Spec 118 (D9) — de los valores que trae una encuesta, solo los que una
+ * corrección cambió. Un valor nuevo que antes no estaba cuenta como cambiado.
+ * Se usa para re-evaluar la ficha únicamente con lo corregido, sin volver a
+ * comparar (ni a completar) el resto de la encuesta.
+ */
+export function changedSubmittedValues(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): Record<string, unknown> {
+  const changed: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(after)) {
+    if (value === undefined || value === null) continue;
+    const previous = before[field];
+    if (
+      previous === undefined ||
+      previous === null ||
+      valuesDiffer(field, previous, value)
+    ) {
+      changed[field] = value;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Spec 118 (D9) — una corrección no completa campos vacíos ni crea nada: solo
+ * interesan las diferencias con un valor que la ficha ya tiene.
+ */
+export function planCorrectionDiscrepancies(
+  entity: ExtractionEntity,
+  current: Record<string, unknown>,
+  changedSubmitted: Record<string, unknown>,
+): FieldDiscrepancyCandidate[] {
+  return planFieldChanges(entity, current, changedSubmitted).discrepancies;
+}
+
 export interface FarmChoiceFarm {
   farmId: string;
   name: string;

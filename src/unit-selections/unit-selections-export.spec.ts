@@ -31,7 +31,9 @@ describe('UnitSelectionsExportService (libro generado)', () => {
         .fn()
         .mockResolvedValueOnce(decisions)
         .mockResolvedValueOnce(events)
-        .mockResolvedValueOnce([{ n: 5 }]),
+        .mockResolvedValueOnce([{ n: 5 }])
+        // Spec 118 (D12): fincas con respuestas corregidas.
+        .mockResolvedValueOnce([{ farm_id: 'f1' }]),
     };
     const logs = { create: jest.fn((x: unknown) => x), save: jest.fn() };
     const service = new UnitSelectionsExportService(
@@ -51,8 +53,8 @@ describe('UnitSelectionsExportService (libro generado)', () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buffer as never);
     const sheet = wb.getWorksheet('Decisiones')!;
-    // Al releer el libro, ExcelJS devuelve el rango como texto ("A1:I4").
-    expect(sheet.autoFilter).toBe(`A1:I${sheet.rowCount}`);
+    // Al releer el libro, ExcelJS devuelve el rango como texto ("A1:J4").
+    expect(sheet.autoFilter).toBe(`A1:J${sheet.rowCount}`);
     expect(sheet.getRow(1).values).toEqual([
       undefined,
       'Finca',
@@ -64,7 +66,10 @@ describe('UnitSelectionsExportService (libro generado)', () => {
       'Motivo',
       'Versión',
       'Actualizada',
+      'Con respuestas corregidas',
     ]);
+    expect(sheet.getRow(2).getCell(10).value).toBe('Sí');
+    expect(sheet.getRow(3).getCell(10).value).toBe('No');
     expect(sheet.getRow(2).getCell(6).value).toBe('Incluida');
     expect(typeof sheet.getRow(2).getCell(8).value).toBe('number');
     expect(logs.save).toHaveBeenCalled();

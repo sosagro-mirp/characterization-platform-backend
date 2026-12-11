@@ -1,6 +1,8 @@
 import {
+  changedSubmittedValues,
   chooseFarm,
   isExtractable,
+  planCorrectionDiscrepancies,
   planFieldChanges,
   roleFromActorType,
   roleFromProfiles,
@@ -167,5 +169,50 @@ describe('isExtractable', () => {
     expect(isExtractable([r('farm.mainCrop')])).toBe(true);
     expect(isExtractable([r('crop.cafe')])).toBe(true);
     expect(isExtractable([r(null), r('other.x')])).toBe(false);
+  });
+});
+
+describe('changedSubmittedValues (spec 118, D9)', () => {
+  it('devuelve solo lo que la corrección cambió', () => {
+    expect(
+      changedSubmittedValues(
+        { age: 40, gender: 'F', phone: '3001110007' },
+        { age: 45, gender: 'F', phone: '300 111 0007' },
+      ),
+    ).toEqual({ age: 45 });
+  });
+
+  it('un valor que antes no estaba cuenta como cambiado; los vacíos, no', () => {
+    expect(
+      changedSubmittedValues({ age: undefined }, { age: 45, email: null }),
+    ).toEqual({ age: 45 });
+  });
+});
+
+describe('planCorrectionDiscrepancies (spec 118, D9)', () => {
+  it('registra la diferencia con un valor existente', () => {
+    expect(
+      planCorrectionDiscrepancies('farmer', { age: 40 }, { age: 45 }),
+    ).toEqual([
+      {
+        entity: 'farmer',
+        field: 'age',
+        systemField: 'farmer.age',
+        currentValue: 40,
+        submittedValue: 45,
+      },
+    ]);
+  });
+
+  it('no completa un campo vacío de la ficha', () => {
+    expect(
+      planCorrectionDiscrepancies('farmer', { age: null }, { age: 45 }),
+    ).toEqual([]);
+  });
+
+  it('no hay discrepancia si la corrección coincide con la ficha', () => {
+    expect(
+      planCorrectionDiscrepancies('farmer', { age: 45 }, { age: '45' }),
+    ).toEqual([]);
   });
 });

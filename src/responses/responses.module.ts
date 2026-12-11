@@ -7,6 +7,9 @@ import { MediaAttachment } from 'src/media-attachments/entities/media-attachment
 import { FarmerExtractionModule } from '../farmer-extraction/farmer-extraction.module';
 import { ResponsesController } from './responses.controller';
 import { Response } from './entities/response.entity';
+import { ResponseCorrectionEvent } from './entities/response-correction-event.entity';
+import { ResponseCorrectionsService } from './response-corrections.service';
+import { SurveyCorrectionsController } from './survey-corrections.controller';
 import { ResponsesService } from './responses.service';
 
 @Module({
@@ -17,10 +20,11 @@ import { ResponsesService } from './responses.service';
       Question,
       OptionQuestion,
       MediaAttachment,
+      ResponseCorrectionEvent,
     ]),
     FarmerExtractionModule,
   ],
-  controllers: [ResponsesController],
-  providers: [ResponsesService],
+  controllers: [ResponsesController, SurveyCorrectionsController],
+  providers: [ResponsesService, ResponseCorrectionsService],
 })
 export class ResponsesModule {}
