@@ -463,8 +463,7 @@ export class FarmerExtractionService {
       >(
         `UPDATE entity_field_discrepancies
             SET current_value = $6::jsonb, submitted_value = $7::jsonb,
-                response_id = COALESCE($8::uuid, response_id), status = 'open',
-                resolved_by = NULL, resolved_at = NULL
+                response_id = COALESCE($8::uuid, response_id), status = 'open'
           WHERE entity_type = $1::varchar AND survey_id = $2::uuid AND field = $3::varchar
             AND COALESCE(farmer_id, farm_id) = COALESCE($4::uuid, $5::uuid)
             AND (status <> 'open' OR submitted_value IS DISTINCT FROM $7::jsonb)
