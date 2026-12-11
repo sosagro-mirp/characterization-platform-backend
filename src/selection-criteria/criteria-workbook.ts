@@ -1,4 +1,5 @@
 import * as ExcelJS from 'exceljs';
+import { CORRECTED_FARM_HEADER } from '../responses/corrected-farms';
 import {
   addFilteredSheet,
   extendAutoFilters,
@@ -125,6 +126,8 @@ export interface WorkbookRow {
   preselection: string;
   selection: string;
   desirableScore?: string | null;
+  /** Spec 118 (D12) — la finca tiene respuestas corregidas tras sincronizar. */
+  corrected?: boolean;
 }
 
 export interface WorkbookInput {
@@ -225,6 +228,8 @@ export function buildCriteriaWorkbook(input: WorkbookInput): ExcelJS.Workbook {
     'Preselección',
     'Selección',
     'Puntaje deseables',
+    // Spec 118 (D12): con las fijas, para que los criterios sigan al final.
+    CORRECTED_FARM_HEADER,
   ];
   const matrix = addFilteredSheet(wb, 'Matriz', [
     ...fixed,
@@ -240,6 +245,7 @@ export function buildCriteriaWorkbook(input: WorkbookInput): ExcelJS.Workbook {
       row.preselection,
       row.selection,
       row.desirableScore ?? '',
+      row.corrected ? 'Sí' : 'No',
       ...criteria.map((c) => {
         const r = row.results[c.criterionId];
         if (!r) return '';

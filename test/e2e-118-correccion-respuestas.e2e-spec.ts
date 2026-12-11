@@ -90,7 +90,7 @@ interface CellLike {
   text: string;
 }
 interface RowLike {
-  eachCell(cb: (cell: CellLike) => void): void;
+  eachCell(cb: (cell: CellLike, colNumber: number) => void): void;
 }
 interface SheetLike {
   eachRow(cb: (row: RowLike) => void): void;
@@ -963,12 +963,27 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
         .expect(201);
       const workbook = newWorkbook();
       await workbook.xlsx.load(res.body as ArrayBuffer);
-      const texts: string[] = [];
-      for (const sheet of workbook.worksheets) {
-        sheet.eachRow((row) => row.eachCell((cell) => texts.push(cell.text)));
-      }
-      expect(texts.some((t) => /corregid/i.test(t))).toBe(true);
-      expect(texts).toContain('texto corregido dos veces');
+      // Cada hoja como matriz de textos: [fila][columna].
+      const grids: string[][][] = workbook.worksheets.map((sheet) => {
+        const grid: string[][] = [];
+        sheet.eachRow((row) => {
+          const cells: string[] = [];
+          row.eachCell((cell, col) => {
+            cells[col - 1] = cell.text;
+          });
+          grid.push(cells);
+        });
+        return grid;
+      });
+      // La hoja ancha del instrumento trae la columna «Respuestas corregidas».
+      const wide = grids.find((g) => g[0]?.includes('Respuestas corregidas'));
+      expect(wide).toBeDefined();
+      const col = wide![0].indexOf('Respuestas corregidas');
+      // La encuesta que sale es la más reciente de la finca (la de la cola, C06),
+      // cuya pregunta de texto fue corregida: su valor es el último corregido.
+      const flagged = wide!.slice(1).map((r) => r[col] ?? '');
+      expect(flagged.some((t) => t.includes(NAME('Texto')))).toBe(true);
+      expect(wide!.slice(1).flat()).toContain('final');
     });
   });
 });

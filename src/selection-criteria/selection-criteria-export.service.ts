@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
 import { DataSource, Repository } from 'typeorm';
+import { farmsWithCorrections } from '../responses/corrected-farms';
 import { DataExportLog } from '../production-units/entities/data-export-log.entity';
 import { CriteriaMatrixService } from './criteria-matrix.service';
 import { buildCriteriaWorkbook, VERDICT_LABEL } from './criteria-workbook';
@@ -95,6 +96,8 @@ export class SelectionCriteriaExportService {
         )
       : [];
     const detail = new Map(details.map((d) => [d.farm_id, d]));
+    // Spec 118 (D12) — fincas con respuestas corregidas tras sincronizar.
+    const corrected = await farmsWithCorrections(this.dataSource, ids);
     const criterionName = new Map(criteria.map((c) => [c.criterionId, c.name]));
 
     const input: WorkbookInput = {
@@ -164,6 +167,7 @@ export class SelectionCriteriaExportService {
           town: d?.town ?? null,
           crops: d?.crops ?? null,
           decision: d?.decision ? SELECTION_LABEL[d.decision] : null,
+          corrected: corrected.has(r.farmId),
           results: Object.fromEntries(
             Object.entries(r.results).map(([id, cell]) => [
               id,
