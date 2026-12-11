@@ -258,6 +258,17 @@ export class Survey {
   @Column({ name: 'reviewed_at', type: 'timestamp', nullable: true })
   reviewedAt?: Date | null;
 
+  // Spec 118 — sube en cada corrección de una respuesta ya sincronizada
+  // (concurrencia optimista). Se escribe SOLO con SQL directo, para no tocar
+  // `updated_at`, que el detalle usa como fecha de sincronización.
+  @Column({
+    name: 'correction_revision',
+    type: 'integer',
+    nullable: false,
+    default: 0,
+  })
+  correctionRevision: number;
+
   @CreateDateColumn({
     name: 'created_at',
     type: 'timestamp',

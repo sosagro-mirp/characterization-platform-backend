@@ -1107,6 +1107,9 @@ export class SurveysService {
         ? { cropId: survey.crop.cropId, name: survey.crop.name }
         : null,
       syncedAt: survey.updatedAt.toISOString(),
+      // Spec 118 — revisión de correcciones: el cliente la devuelve como
+      // `expectedRevision` al corregir. Aditivo y visible para todos los roles.
+      correctionRevision: survey.correctionRevision,
       // D2 — lista BLANCA: al POLLSTER solo le llegan estos 12 campos, elegidos
       // uno a uno. Un campo nuevo en `rows` (p. ej. attachmentId del spec 85)
       // no le llega por omisión.
