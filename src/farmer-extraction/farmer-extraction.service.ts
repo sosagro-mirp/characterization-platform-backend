@@ -412,7 +412,7 @@ export class FarmerExtractionService {
   /**
    * Una corrección que deja el valor de la encuesta igual al de la ficha vuelve
    * obsoleta una discrepancia abierta de ese campo (invitaría a aplicar el dato
-   * que se acaba de corregir): se cierra como descartada, sin autor.
+   * que se acaba de corregir): se cierra como descartada, sin autor (no se pisa un resolutor ya conservado).
    */
   private async closeStaleDiscrepancies(
     manager: EntityManager,
@@ -424,7 +424,7 @@ export class FarmerExtractionService {
     if (fields.length === 0) return;
     await manager.query(
       `UPDATE entity_field_discrepancies
-          SET status = 'dismissed', resolved_at = now(), resolved_by = NULL
+          SET status = 'dismissed', resolved_at = COALESCE(resolved_at, now())
         WHERE status = 'open' AND survey_id = $1 AND entity_type = $2
           AND COALESCE(farmer_id, farm_id) = $3 AND field = ANY($4::varchar[])`,
       [surveyId, entityType, entityId, fields],

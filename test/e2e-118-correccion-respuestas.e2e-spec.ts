@@ -394,6 +394,9 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
     q.age = await addQuestion(sectionId, 'numeric', 'Edad', {
       systemField: 'farmer.age',
     });
+    q.phone = await addQuestion(sectionId, 'open_text', 'Teléfono', {
+      systemField: 'farmer.phone',
+    });
     q.resp = await addQuestion(sectionId, 'yes_no', 'Es el productor', {
       systemField: 'farmer.isRespondent',
     });
@@ -450,6 +453,11 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
     await addResponse(sQ9, q.resp, { bool: false });
     await addResponse(sQ9, q.text, { text: 'respondiente aparte' });
     await addResponse(sQ9, q.age, { num: 40 });
+    await addResponse(sQ9, q.phone, { text: '3000000001' });
+    await ds.query(
+      `UPDATE surveys SET respondent_phone = '3000000001' WHERE survey_id = $1`,
+      [sQ9],
+    );
     // Encuesta con una discrepancia abierta que la corrección vuelve obsoleta.
     sStale = await addSurvey({ extracted: true });
     await addResponse(sStale, q.age, { num: 45 });
@@ -894,6 +902,17 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
     it('una encuesta con respondiente aparte conserva su fecha de sincronización', async () => {
       const before = (await responses(sQ9)).syncedAt;
       await correct(sQ9, q.age, { numericValue: 41 });
+      expect((await responses(sQ9)).syncedAt).toBe(before);
+    });
+
+    it('corregir el teléfono del respondiente lo actualiza en la encuesta sin cambiar syncedAt', async () => {
+      const before = (await responses(sQ9)).syncedAt;
+      await correct(sQ9, q.phone, { textValue: '3000000002' });
+      const [row] = await ds.query<{ respondent_phone: string }[]>(
+        `SELECT respondent_phone FROM surveys WHERE survey_id = $1`,
+        [sQ9],
+      );
+      expect(row.respondent_phone).toBe('3000000002');
       expect((await responses(sQ9)).syncedAt).toBe(before);
     });
   });
