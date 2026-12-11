@@ -244,6 +244,12 @@ export class ResponseCorrectionsService {
         );
       }
 
+      // Antes de reemplazar: lo que la encuesta aporta a la ficha (D9).
+      const submittedBefore = await this.extraction.snapshotSubmitted(
+        manager,
+        surveyId,
+      );
+
       const options = await this.optionsOf(manager, answer.optionIds);
       const before = valueOfRows(rows);
       const after: CorrectionValue = {
@@ -265,6 +271,14 @@ export class ResponseCorrectionsService {
         answer,
         options,
       );
+
+      // D9: la ficha no se pisa; las diferencias quedan como discrepancias.
+      const discrepanciesCreated =
+        await this.extraction.reevaluateAfterCorrection(
+          manager,
+          surveyId,
+          submittedBefore,
+        );
 
       // `updated_at` no se toca (D8): el detalle lo usa como «sincronizada».
       const [bumped] = await manager.query<
@@ -324,8 +338,7 @@ export class ResponseCorrectionsService {
           },
           actor.apiKeyId !== null,
         ),
-        // Fase 2: la re-evaluación de la ficha registra aquí sus discrepancias.
-        discrepanciesCreated: 0,
+        discrepanciesCreated,
       };
     });
   }

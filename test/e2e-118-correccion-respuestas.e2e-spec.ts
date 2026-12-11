@@ -824,7 +824,8 @@ describe('Spec 118 — corrección de respuestas tras sincronizar (e2e)', () => 
       );
       expect(discrepancies).toHaveLength(1);
       expect(discrepancies[0].status).toBe('open');
-      expect(discrepancies[0].submitted_value).toContain('45');
+      // jsonb numérico: llega como número, no como texto (igual que en la extracción del batch).
+      expect(String(discrepancies[0].submitted_value)).toContain('45');
       // D2: una sola fila se actualiza en sitio, así que conserva su response_id.
       expect(discrepancies[0].response_id).toBe(ageResponseId);
     });
