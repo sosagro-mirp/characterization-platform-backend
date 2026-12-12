@@ -29,6 +29,7 @@ import { TypeOfCrop } from 'src/types-of-crops/entities/type-of-crop.entity';
 import { User } from 'src/users/entities/user.entity';
 import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
+import { canWriteSurvey } from '../responses/response-write-rules';
 import { ROLES } from '../auth/constants';
 import { resolveCropsFromResponses } from './crop-extraction';
 import { CreateSurveyDto } from './dto/create-survey.dto';
@@ -458,12 +459,17 @@ export class SurveysService {
     );
   }
 
-  async markAsSynchronized(surveyId: string): Promise<Survey> {
+  async markAsSynchronized(
+    surveyId: string,
+    requester: AuthenticatedUser,
+  ): Promise<Survey> {
     const survey = await this.surveysRepository.findOne({
       where: { surveyId },
+      relations: { user: true },
     });
 
-    if (!survey) {
+    // Spec 119 (D1) — un POLLSTER solo marca sus encuestas o las sin dueño.
+    if (!survey || !canWriteSurvey(requester, survey.user?.userId)) {
       throw new NotFoundException('Survey not found');
     }
 
