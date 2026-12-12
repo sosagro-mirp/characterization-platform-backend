@@ -13,11 +13,11 @@
  *
  * Modo de pertenencia (D4): la prueba cambia `process.env.RESPONSES_QUESTION_MEMBERSHIP`
  * entre casos, así que la implementación debe leer la variable en cada petición
- * (no al arrancar). El `warn` del modo `observe` (C15) se verifica en la revisión
- * y en las unitarias; aquí se comprueba que el envío se guarda.
+ * (no al arrancar). El `warn` del modo `observe` (C15) se comprueba con un espía
+ * sobre `Logger.prototype.warn` (auditoría 149).
  */
 
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getOptionsToken } from '@nestjs/throttler';
 import request from 'supertest';
@@ -459,6 +459,48 @@ describe('Spec 119 — integridad en la escritura de respuestas (e2e)', () => {
     expect(await attachmentResponse(attachmentId)).toBe(original);
   });
 
+  it('C13b — el batch rechaza un adjunto ya ligado y uno repetido en el mismo lote, sin guardar nada', async () => {
+    const linkedSurvey = await addSurvey('pollster');
+    const elsewhere = await addSurvey('pollster', { sincronized: true });
+    const original = await addResponse(elsewhere, q.image, 'foto previa');
+    // Ligado a otra respuesta pero declarado en esta encuesta y pregunta: solo
+    // el enlace previo lo invalida.
+    const linked = await addAttachment(linkedSurvey, q.image, original);
+    const linkedRes = await postBatch(
+      [{ surveyId: linkedSurvey, questionId: q.image, attachmentId: linked }],
+      auth('pollster'),
+    );
+    expect(linkedRes.status).toBe(400);
+    expect(codeOf(linkedRes)).toBe('ATTACHMENT_ALREADY_LINKED');
+    expect(await countResponses(linkedSurvey)).toBe(0);
+    expect(await attachmentResponse(linked)).toBe(original);
+
+    const dupSurvey = await addSurvey('pollster');
+    const free = await addAttachment(dupSurvey, q.image);
+    const dupRes = await postBatch(
+      [
+        { surveyId: dupSurvey, questionId: q.image, attachmentId: free },
+        { surveyId: dupSurvey, questionId: q.image, attachmentId: free },
+      ],
+      auth('pollster'),
+    );
+    expect(dupRes.status).toBe(400);
+    expect(codeOf(dupRes)).toBe('ATTACHMENT_ALREADY_LINKED');
+    expect(await countResponses(dupSurvey)).toBe(0);
+    expect(await attachmentResponse(free)).toBeNull();
+  });
+
+  it('C07b — el alta y la marca no exponen los datos del dueño', async () => {
+    const survey = await addSurvey('pollster');
+    const res = await postBatch(
+      [{ surveyId: survey, questionId: q.text, textValue: 'uno' }],
+      auth('pollster'),
+    ).expect(201);
+    expect(JSON.stringify(res.body)).not.toContain(`${PREFIX}-pollster@`);
+    const synced = await patchSync(survey, auth('pollster')).expect(200);
+    expect(JSON.stringify(synced.body)).not.toContain(`${PREFIX}-pollster@`);
+  });
+
   // ─── Pertenencia (D4) y encuestas públicas (D5) ──────────────────────────
 
   it('C14 — en modo enforce, una pregunta de otro instrumento da 400 QUESTION_NOT_IN_SURVEY', async () => {
@@ -485,18 +527,41 @@ describe('Spec 119 — integridad en la escritura de respuestas (e2e)', () => {
     expect(await countResponses(forBatch)).toBe(0);
   });
 
-  it('C15 — sin la variable (observe), el mismo batch se guarda', async () => {
+  it('C15 — sin la variable (observe), batch e individual se guardan y dejan un warn', async () => {
     delete process.env[MEMBERSHIP_VAR];
+    const warn = jest.spyOn(Logger.prototype, 'warn');
+    try {
+      const survey = await addSurvey('pollster');
+      await postBatch(
+        [
+          { surveyId: survey, questionId: q.text, textValue: 'válida' },
+          { surveyId: survey, questionId: q.foreign, textValue: 'ajena' },
+        ],
+        auth('pollster'),
+      ).expect(201);
+      expect(await countResponses(survey)).toBe(2);
 
-    const survey = await addSurvey('pollster');
-    await postBatch(
-      [
-        { surveyId: survey, questionId: q.text, textValue: 'válida' },
-        { surveyId: survey, questionId: q.foreign, textValue: 'ajena' },
-      ],
-      auth('pollster'),
-    ).expect(201);
-    expect(await countResponses(survey)).toBe(2);
+      const forOne = await addSurvey('pollster', { sincronized: true });
+      await postOne(
+        { surveyId: forOne, questionId: q.foreign, textValue: 'ajena' },
+        auth('pollster'),
+      ).expect(201);
+      expect(await countResponses(forOne)).toBe(1);
+
+      const messages = warn.mock.calls.map((c) => String(c[0]));
+      for (const surveyId of [survey, forOne]) {
+        expect(
+          messages.some(
+            (m) =>
+              m.includes('[spec119] QUESTION_NOT_IN_SURVEY (observe)') &&
+              m.includes(`surveyId=${surveyId}`) &&
+              m.includes(`questionId=${q.foreign}`),
+          ),
+        ).toBe(true);
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('C16 — individual y batch rechazan una encuesta pública con PUBLIC_SURVEY_NOT_WRITABLE', async () => {

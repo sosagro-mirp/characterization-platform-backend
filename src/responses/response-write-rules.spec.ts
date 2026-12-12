@@ -21,6 +21,12 @@ describe('Spec 119 — reglas de escritura de respuestas', () => {
       expect(canWriteSurvey(pollster, 'u2')).toBe(false);
     });
 
+    it('un rol desconocido o nulo sigue la regla del dueño (niega por defecto)', () => {
+      expect(canWriteSurvey({ userId: 'u1', role: null }, 'u2')).toBe(false);
+      expect(canWriteSurvey({ userId: 'u1', role: 'otro' }, 'u2')).toBe(false);
+      expect(canWriteSurvey({ userId: 'u1', role: null }, 'u1')).toBe(true);
+    });
+
     it('ADMIN y RESEARCHER escriben en cualquiera', () => {
       expect(canWriteSurvey({ userId: 'a', role: ROLES.ADMIN }, 'u2')).toBe(
         true,

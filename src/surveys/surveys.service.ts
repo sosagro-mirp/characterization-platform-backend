@@ -473,6 +473,9 @@ export class SurveysService {
       throw new NotFoundException('Survey not found');
     }
 
+    // El dueño solo sirve para la regla; `undefined` no cambia `user_id` al
+    // guardar y no expone sus datos en la respuesta (auditoría 149).
+    survey.user = undefined;
     survey.sincronized = true;
     return this.surveysRepository.save(survey);
   }

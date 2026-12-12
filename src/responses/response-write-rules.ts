@@ -31,15 +31,23 @@ export interface Writer {
 }
 
 /**
- * D1 — regla del spec 92: un POLLSTER solo escribe en sus encuestas o en las
- * que no tienen dueño (anteriores al spec 86). ADMIN y RESEARCHER, en todas.
- * Quien llama responde 404 cuando es `false`, sin revelar que la encuesta existe.
+ * D1 — ADMIN y RESEARCHER escriben en todas; cualquier otro rol (POLLSTER, o
+ * uno desconocido: se niega por defecto) solo en sus encuestas o en las que no
+ * tienen dueño. Quien llama responde 404 cuando es `false`, sin revelar que la
+ * encuesta existe.
+ *
+ * Se aparta a propósito de la LECTURA del spec 92 (`findSurveyResponses`), que
+ * niega al POLLSTER las encuestas sin dueño: para escribir se siguen aceptando,
+ * porque el móvil trata como propias las anteriores al spec 86 y aún puede
+ * estar enviándolas.
  */
 export function canWriteSurvey(
   writer: Writer,
   ownerUserId: string | null | undefined,
 ): boolean {
-  if (writer.role !== ROLES.POLLSTER) return true;
+  if (writer.role === ROLES.ADMIN || writer.role === ROLES.RESEARCHER) {
+    return true;
+  }
   return !ownerUserId || ownerUserId === writer.userId;
 }
 

@@ -269,6 +269,9 @@ export class ResponsesService {
         'Las encuestas del canal público no reciben respuestas por esta vía.',
       );
     }
+    // El dueño solo sirve para la regla: no viaja en el cuerpo de las
+    // respuestas que cuelgan de esta encuesta (auditoría 149, menor 1).
+    survey.user = undefined;
     return survey;
   }
 
