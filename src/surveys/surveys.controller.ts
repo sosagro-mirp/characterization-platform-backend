@@ -586,9 +586,15 @@ export class SurveysController {
     status: 200,
     description: 'Encuesta marcada como sincronizada.',
   })
-  @ApiResponse({ status: 404, description: 'Encuesta no encontrada.' })
-  markAsSynchronized(@Param('id', ParseUUIDPipe) id: string) {
-    return this.surveysService.markAsSynchronized(id);
+  @ApiResponse({
+    status: 404,
+    description: 'Encuesta no encontrada, o ajena para un POLLSTER (spec 119).',
+  })
+  markAsSynchronized(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.surveysService.markAsSynchronized(id, user);
   }
 
   @Post(':id/extract-crops')

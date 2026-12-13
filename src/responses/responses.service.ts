@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -17,9 +18,21 @@ import { CreateResponseDto } from './dto/create-response.dto';
 import { Response } from './entities/response.entity';
 import { resolveOtherAnswer } from './other-option';
 import { FarmerExtractionService } from '../farmer-extraction/farmer-extraction.service';
+import {
+  WRITE_CODES,
+  type Writer,
+  attachmentProblem,
+  canWriteSurvey,
+  decideSingleCreate,
+  membershipMode,
+  responseAlreadyExists,
+  writeBadRequest,
+} from './response-write-rules';
 
 @Injectable()
 export class ResponsesService {
+  private readonly logger = new Logger(ResponsesService.name);
+
   constructor(
     @InjectRepository(Response)
     private readonly responsesRepository: Repository<Response>,
@@ -34,25 +47,49 @@ export class ResponsesService {
     private readonly farmerExtraction: FarmerExtractionService,
   ) {}
 
-  async create(createResponseDto: CreateResponseDto): Promise<Response> {
+  async create(
+    createResponseDto: CreateResponseDto,
+    writer: Writer,
+  ): Promise<Response> {
+    const { surveyId, questionId, attachmentId } = createResponseDto;
+
     return await this.responsesRepository.manager.transaction(
       async (manager) => {
-        const survey = await manager.getRepository(Survey).findOne({
-          where: { surveyId: createResponseDto.surveyId },
-        });
+        // Spec 119 (D2) — mismo lock que el batch: un reintento simultáneo del
+        // individual, o un individual y un batch de la misma encuesta, se
+        // serializan y el segundo ve lo que guardó el primero.
+        await this.lockSurvey(manager, surveyId);
 
-        if (!survey) {
-          throw new NotFoundException('Survey not found');
-        }
+        const survey = await this.loadWritableSurvey(manager, surveyId, writer);
 
         const question = await manager.getRepository(Question).findOne({
-          where: { questionId: createResponseDto.questionId },
+          where: { questionId },
           relations: { type: true },
         });
 
         if (!question) {
           throw new NotFoundException('Question not found');
         }
+
+        // D2 — el individual solo da de alta; un reenvío idéntico devuelve la
+        // fila que ya existe y cualquier otra respuesta previa es un 409.
+        const existing = await manager.getRepository(Response).find({
+          where: { survey: { surveyId }, question: { questionId } },
+          relations: { attachments: true },
+        });
+        const decision = decideSingleCreate(
+          existing.map((r) => ({
+            responseId: r.responseId,
+            attachmentIds: (r.attachments ?? []).map((a) => a.attachmentId),
+          })),
+          attachmentId,
+        );
+        if (decision.kind === 'conflict') throw responseAlreadyExists();
+        if (decision.kind === 'replay') {
+          return existing.find((r) => r.responseId === decision.responseId)!;
+        }
+
+        await this.checkMembership(manager, surveyId, [questionId]);
 
         const questionsById = new Map([[question.questionId, question]]);
 
@@ -84,6 +121,7 @@ export class ResponsesService {
 
   async createMany(
     createResponseDtos: CreateResponseDto[],
+    writer: Writer,
   ): Promise<Response[]> {
     if (createResponseDtos.length === 0) {
       throw new BadRequestException('At least one response must be provided');
@@ -110,11 +148,12 @@ export class ResponsesService {
     // comprobación se repite dentro de la transacción, ya protegida.
     return await this.responsesRepository.manager.transaction(
       async (manager) => {
-        // Ver `SurveysService.extractFarmer`: cota a la espera del lock.
-        await manager.query("SET LOCAL lock_timeout = '10s'");
-        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `responses-batch:${surveyId}`,
-        ]);
+        await this.lockSurvey(manager, surveyId);
+
+        // Spec 119 (D1, D7) — dueño y canal antes del corte idempotente: el
+        // corte devuelve las respuestas existentes, así que sin esta guarda un
+        // POLLSTER leía las de una encuesta ajena enviando un lote cualquiera.
+        const survey = await this.loadWritableSurvey(manager, surveyId, writer);
 
         const existingCount = await manager.getRepository(Response).count({
           where: { survey: { surveyId } },
@@ -123,12 +162,10 @@ export class ResponsesService {
         if (existingCount > 0) {
           // Spec 95 — un reintento también extrae si el primer intento no llegó
           // a hacerlo (`extraction_status` NULL) o falló (`error`).
-          const sent = await manager.getRepository(Survey).findOne({
-            where: { surveyId },
-          });
           if (
-            sent?.origin === 'field' &&
-            (sent.extractionStatus == null || sent.extractionStatus === 'error')
+            survey.origin === 'field' &&
+            (survey.extractionStatus == null ||
+              survey.extractionStatus === 'error')
           ) {
             await this.farmerExtraction.runForBatch(manager, surveyId);
           }
@@ -136,14 +173,6 @@ export class ResponsesService {
             where: { survey: { surveyId } },
             relations: { survey: true, question: true, option: true },
           });
-        }
-
-        const survey = await manager.getRepository(Survey).findOne({
-          where: { surveyId },
-        });
-
-        if (!survey) {
-          throw new NotFoundException('Survey not found');
         }
 
         const questionIds = [
@@ -166,6 +195,12 @@ export class ResponsesService {
         const questionsById = new Map(
           questions.map((question) => [question.questionId, question]),
         );
+
+        // D4 — solo sobre las preguntas que existen: una inexistente sigue
+        // respondiendo 404 en `buildAndSaveResponse`, como antes.
+        await this.checkMembership(manager, surveyId, [
+          ...questionsById.keys(),
+        ]);
 
         const options = optionIds.length
           ? await manager.getRepository(OptionQuestion).find({
@@ -199,6 +234,81 @@ export class ResponsesService {
         return responses;
       },
     );
+  }
+
+  /** Ver `SurveysService.extractFarmer`: cota a la espera del lock. */
+  private async lockSurvey(
+    manager: EntityManager,
+    surveyId: string,
+  ): Promise<void> {
+    await manager.query("SET LOCAL lock_timeout = '10s'");
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `responses-batch:${surveyId}`,
+    ]);
+  }
+
+  /**
+   * Spec 119 (D1, D5) — la encuesta existe, quien escribe puede hacerlo y no
+   * es del canal público. Una ajena responde igual que una inexistente.
+   */
+  private async loadWritableSurvey(
+    manager: EntityManager,
+    surveyId: string,
+    writer: Writer,
+  ): Promise<Survey> {
+    const survey = await manager.getRepository(Survey).findOne({
+      where: { surveyId },
+      relations: { user: true },
+    });
+    if (!survey || !canWriteSurvey(writer, survey.user?.userId)) {
+      throw new NotFoundException('Survey not found');
+    }
+    if (survey.origin === 'public') {
+      throw writeBadRequest(
+        WRITE_CODES.PUBLIC_SURVEY_NOT_WRITABLE,
+        'Las encuestas del canal público no reciben respuestas por esta vía.',
+      );
+    }
+    // El dueño solo sirve para la regla: no viaja en el cuerpo de las
+    // respuestas que cuelgan de esta encuesta (auditoría 149, menor 1).
+    survey.user = undefined;
+    return survey;
+  }
+
+  /**
+   * Spec 119 (D4) — cada pregunta debe estar en un instrumento de la encuesta.
+   * En `observe` (por omisión) solo deja constancia en el log; en `enforce`
+   * rechaza y la transacción no guarda nada.
+   */
+  private async checkMembership(
+    manager: EntityManager,
+    surveyId: string,
+    questionIds: string[],
+  ): Promise<void> {
+    if (questionIds.length === 0) return;
+    const rows = await manager.query<{ question_id: string }[]>(
+      `SELECT DISTINCT q.question_id
+         FROM surveys_instruments si
+         JOIN sections s ON s.instrument_id = si.instrument_id
+         JOIN questions q ON q.section_id = s.section_id
+        WHERE si.survey_id = $1 AND q.question_id = ANY($2::uuid[])`,
+      [surveyId, questionIds],
+    );
+    const inSurvey = new Set(rows.map((r) => r.question_id));
+    const outside = questionIds.filter((id) => !inSurvey.has(id));
+    if (outside.length === 0) return;
+
+    if (membershipMode() === 'enforce') {
+      throw writeBadRequest(
+        WRITE_CODES.QUESTION_NOT_IN_SURVEY,
+        'La pregunta no pertenece a un instrumento de la encuesta.',
+      );
+    }
+    for (const questionId of outside) {
+      this.logger.warn(
+        `[spec119] ${WRITE_CODES.QUESTION_NOT_IN_SURVEY} (observe) surveyId=${surveyId} questionId=${questionId}`,
+      );
+    }
   }
 
   private async buildAndSaveResponse(
@@ -269,6 +379,7 @@ export class ResponsesService {
     if (attachmentId) {
       attachment = await manager.getRepository(MediaAttachment).findOne({
         where: { attachmentId },
+        relations: { survey: true, question: true, response: true },
       });
 
       if (!attachment) {
@@ -278,6 +389,29 @@ export class ResponsesService {
       if (attachment.status !== MediaAttachmentStatus.UPLOADED) {
         throw new BadRequestException(
           'Media attachment has not been confirmed as uploaded',
+        );
+      }
+
+      // Spec 119 (D3) — antes se reasignaba sin aviso un adjunto de otra
+      // encuesta, de otra pregunta o ya ligado a otra respuesta.
+      const problem = attachmentProblem(
+        {
+          surveyId: attachment.survey.surveyId,
+          questionId: attachment.question.questionId,
+          linkedResponseId: attachment.response?.responseId ?? null,
+        },
+        { surveyId: survey.surveyId, questionId },
+      );
+      if (problem === WRITE_CODES.ATTACHMENT_MISMATCH) {
+        throw writeBadRequest(
+          problem,
+          'El adjunto no pertenece a esta encuesta y pregunta.',
+        );
+      }
+      if (problem === WRITE_CODES.ATTACHMENT_ALREADY_LINKED) {
+        throw writeBadRequest(
+          problem,
+          'El adjunto ya está ligado a otra respuesta.',
         );
       }
     }
