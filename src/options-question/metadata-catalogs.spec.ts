@@ -9,9 +9,11 @@ describe('catalogsForSystemField', () => {
     expect(catalogsForSystemField('farm.department')).toEqual(['department']);
   });
 
-  it('farm.mainCrop y crop.* solo admiten tipos de cultivo', () => {
-    expect(catalogsForSystemField('farm.mainCrop')).toEqual(['crop']);
-    expect(catalogsForSystemField('crop.canamo')).toEqual(['crop']);
+  // Spec 104 (etapa C, DH8-8): los alias `farm.mainCrop` y `crop.*` se
+  // retiraron; sus canónicas siguen fijando el catálogo de cultivos.
+  it('farm.crops y farm.hasCrop.* solo admiten tipos de cultivo', () => {
+    expect(catalogsForSystemField('farm.crops')).toEqual(['crop']);
+    expect(catalogsForSystemField('farm.hasCrop.canamo')).toEqual(['crop']);
   });
 
   it('sin systemField o con uno que no fija catálogo admite los cuatro', () => {

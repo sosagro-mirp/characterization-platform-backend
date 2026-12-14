@@ -42,21 +42,22 @@ describe('LegacyCampaignUsageInterceptor', () => {
     log.mockRestore();
   });
 
+  // Spec 104 (etapa C): `check-duplicate` y `skip-step` se eliminaron, y con
+  // ellos el uso del interceptor en `SurveysController`.
   it.each(['checkDuplicate', 'skipStep'])(
-    'SurveysController.%s está bajo el interceptor',
+    'SurveysController.%s ya no existe (spec 104, etapa C)',
     (method) => {
       const handler = (
         SurveysController.prototype as unknown as Record<string, unknown>
       )[method];
-      const interceptors = Reflect.getMetadata(
-        '__interceptors__',
-        handler as object,
-      ) as unknown[];
-      expect(interceptors).toContain(LegacyCampaignUsageInterceptor);
+      expect(handler).toBeUndefined();
     },
   );
 
-  it('POST /surveys con campaignSessionId registra el uso heredado', () => {
+  // Spec 104 (etapa C): `campaignSessionId` se retiró de `POST /surveys` (400),
+  // así que `create()` ya no registra uso heredado. La forma de la entrada se
+  // conserva por si se reutiliza el registro.
+  it('POST /surveys ya no acepta campaignSessionId ni registra uso heredado', () => {
     expect(
       JSON.parse(
         legacyCampaignUsageEntry({
@@ -75,9 +76,7 @@ describe('LegacyCampaignUsageInterceptor', () => {
       resolve(__dirname, '../surveys/surveys.service.ts'),
       'utf8',
     );
-    const start = service.indexOf('if (createSurveyDto.campaignSessionId)');
-    expect(service.slice(start, start + 1200)).toContain(
-      'legacyCampaignUsageEntry(',
-    );
+    expect(service).not.toContain('campaignSessionId');
+    expect(service).not.toContain('legacyCampaignUsageEntry(');
   });
 });
