@@ -12,9 +12,8 @@ export class UpdateFarmerFarmDto {
   role?: FarmerFarmRole;
 
   /**
-   * `true` la marca como principal y desplaza a la actual; actualiza el espejo
-   * `farmers.farm_id`. `false` sobre la principal se rechaza (400): hay que
-   * designar otra como principal.
+   * `true` la marca como principal y desplaza a la actual. `false` sobre la
+   * principal se rechaza (400): hay que designar otra como principal.
    */
   @ApiPropertyOptional({ example: true })
   @IsOptional()

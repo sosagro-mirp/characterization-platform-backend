@@ -42,8 +42,6 @@ import { DigitalFuncionalityModule } from './digital-funcionality/digital-funcio
 import { OptionsQuestionModule } from './options-question/options-question.module';
 import { ActorTypesModule } from './actor-types/actor-types.module';
 import { AuthModule } from './auth/auth.module';
-import { CampaignsModule } from './campaigns/campaigns.module';
-import { CampaignSessionsModule } from './campaign-sessions/campaign-sessions.module';
 import { HealthModule } from './health/health.module';
 import { ChangeRequestsModule } from './change-requests/change-requests.module';
 import { MediaAttachmentsModule } from './media-attachments/media-attachments.module';
@@ -164,8 +162,6 @@ function autoRunMigrations(): string[] {
     OptionsQuestionModule,
     ActorTypesModule,
     AuthModule,
-    CampaignsModule,
-    CampaignSessionsModule,
     HealthModule,
     ChangeRequestsModule,
     MediaAttachmentsModule,

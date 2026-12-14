@@ -11,18 +11,11 @@ import {
 
 export class CreateConsentRecordDto {
   /**
-   * Spec 102 — exactamente UNA de las tres anclas: `sessionId` (campaña),
-   * `farmerId` (flujo por productor) o `surveyId`. La validación de "exactamente
-   * una" vive en el servicio (400).
+   * Spec 102 — exactamente UNA de las dos anclas: `farmerId` (flujo por
+   * productor) o `surveyId`. La validación de "exactamente una" vive en el
+   * servicio (400). Spec 104 (etapa C): el ancla `sessionId` (campaña) se
+   * retiró; enviarla responde 400 (`forbidNonWhitelisted`).
    */
-  @ApiPropertyOptional({
-    format: 'uuid',
-    description: 'Sesión de campaña sobre la que se otorga el consentimiento',
-  })
-  @IsOptional()
-  @IsUUID()
-  sessionId?: string;
-
   @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()
   @IsUUID()

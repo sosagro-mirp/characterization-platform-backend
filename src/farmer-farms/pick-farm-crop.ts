@@ -1,7 +1,7 @@
 /**
  * Spec 94 — elección pura del cultivo de finca al que se ancla una encuesta.
- * La comparten el backfill (migración 4) y la escritura de transición
- * (`extract-crops`), que solo difieren en el orden de los grupos de candidatos.
+ * La comparten el backfill (migración 4) y la extracción unificada, que solo
+ * difieren en los grupos de candidatos.
  */
 
 export interface FarmCropOption {
@@ -30,7 +30,8 @@ export interface FarmCropPick {
  * que la finca tenga activo → único cultivo activo de la finca → ninguno.
  *
  * - Backfill (D5): `[cultivos de la sesión, cultivos resueltos por las respuestas]`.
- * - Transición (`extract-crops`): `[cultivos resueltos, cultivos previos de la sesión]`.
+ * - Extracción (spec 95): `[cultivos resueltos]`. Spec 104 (etapa C): ya no
+ *   suma los cultivos previos de la sesión de campaña.
  *
  * Un grupo con 0 o con 2+ cultivos no decide; un único cultivo que la finca no
  * tiene activo tampoco (no se inventa un cultivo de finca aquí).

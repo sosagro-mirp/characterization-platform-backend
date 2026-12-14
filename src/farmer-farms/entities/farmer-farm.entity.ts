@@ -35,9 +35,9 @@ export type FarmerFarmSource = (typeof FARMER_FARM_SOURCES)[number];
 
 /**
  * Spec 94 (D1) — vínculo N:M productor ↔ finca con rol. Es la fuente de verdad
- * de qué fincas tiene un productor; `farmers.farm_id` queda deprecado como
- * ESPEJO de la finca principal (`is_primary`) hasta H8: todo cambio de
- * principal debe actualizarlo (ver `farm-links.ts`).
+ * de qué fincas tiene un productor y de cuál es la principal (`is_primary`).
+ * Spec 104 (etapa C): el espejo `farmers.farm_id` se retiró; `farm` en la API
+ * se calcula desde aquí (ver `farm-views.ts`).
  */
 @Entity({ name: 'farmer_farms' })
 @Unique('UQ_farmer_farms_farmer_farm', ['farmerId', 'farmId'])

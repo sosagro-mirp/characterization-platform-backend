@@ -170,7 +170,7 @@ export async function seedInstrumentoS1bIdentificacionDeLaUnidadProductiva(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.cacao',
+      systemField: 'farm.hasCrop.cacao',
     });
 
     await saveQuestion(manager, {
@@ -180,7 +180,7 @@ export async function seedInstrumentoS1bIdentificacionDeLaUnidadProductiva(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.cafe',
+      systemField: 'farm.hasCrop.cafe',
     });
 
     await saveQuestion(manager, {
@@ -190,7 +190,7 @@ export async function seedInstrumentoS1bIdentificacionDeLaUnidadProductiva(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.cannabis',
+      systemField: 'farm.hasCrop.cannabis',
     });
 
     await saveQuestion(manager, {
@@ -200,7 +200,7 @@ export async function seedInstrumentoS1bIdentificacionDeLaUnidadProductiva(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.canamo',
+      systemField: 'farm.hasCrop.canamo',
     });
 
     await saveQuestion(manager, {

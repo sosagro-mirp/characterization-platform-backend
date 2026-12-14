@@ -2,11 +2,17 @@ import * as dotenv from 'dotenv';
 import { DataSource } from 'typeorm';
 
 /**
- * Spec 104 — verificación de SOLO LECTURA de la etapa A (`pnpm spec104:verify`).
- * Imprime los conteos de `surveys`, `responses` y de las cinco tablas de
- * campañas. Se corre ANTES y DESPUÉS de la migración `Spec104ArchiveCampaigns`
- * y los conteos deben ser idénticos. Tras migrar, comprueba además que ninguna
- * encuesta con sesión quede sin `legacy_campaign_name`.
+ * Spec 104 — verificación de SOLO LECTURA (`pnpm spec104:verify`).
+ * Imprime los conteos de `surveys`, `responses`, de las cinco tablas de
+ * campañas y de productores y vínculos con finca. Se corre ANTES y DESPUÉS de
+ * cada migración del spec y los conteos deben ser idénticos.
+ *
+ * - Etapa A (`Spec104ArchiveCampaigns`): ninguna encuesta con sesión queda sin
+ *   `legacy_campaign_name`.
+ * - Etapa C (`Spec104DropFarmerFarmId`): mientras exista `farmers.farm_id`,
+ *   ningún productor puede tener ahí una finca sin vínculo en `farmer_farms`
+ *   (la migración se negaría a correr); después, informa que la columna se
+ *   retiró.
  */
 const TABLES = [
   'surveys',
@@ -16,6 +22,8 @@ const TABLES = [
   'step_conditions',
   'campaign_sessions',
   'campaign_sessions_crops',
+  'farmers',
+  'farmer_farms',
 ];
 
 async function main(): Promise<void> {
@@ -66,6 +74,30 @@ async function main(): Promise<void> {
       if (r.n !== '0') process.exitCode = 1;
     } else {
       console.log('\nschemaReady: false (migración aún no aplicada)');
+    }
+
+    // Etapa C — `farmers.farm_id` (espejo de la finca principal).
+    const farmIdCol = (await runner.query(
+      `SELECT count(*)::text AS c FROM information_schema.columns
+        WHERE table_name = 'farmers' AND column_name = 'farm_id'`,
+    )) as { c: string }[];
+    const [primaries] = (await runner.query(
+      `SELECT count(*)::text AS n FROM farmer_farms WHERE is_primary`,
+    )) as { n: string }[];
+    console.log(`vínculos principales (farmer_farms): ${primaries.n}`);
+    if (farmIdCol[0].c === '1') {
+      const [unlinked] = (await runner.query(
+        `SELECT count(*)::text AS n FROM farmers f
+          WHERE f.farm_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM farmer_farms ff
+                             WHERE ff.farmer_id = f.id AND ff.farm_id = f.farm_id)`,
+      )) as { n: string }[];
+      console.log(
+        `farmers.farm_id: existe; con finca sin vínculo en farmer_farms: ${unlinked.n}`,
+      );
+      if (unlinked.n !== '0') process.exitCode = 1;
+    } else {
+      console.log('farmers.farm_id: retirada (etapa C aplicada)');
     }
   } finally {
     await runner.rollbackTransaction();

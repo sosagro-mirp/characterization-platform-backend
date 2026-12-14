@@ -275,15 +275,11 @@ async function revertOne(
     const farmerId = entry.farmer.farmerId;
 
     if (entry.farm?.assignedToFarmer && !entry.farmer.created) {
-      // Spec 94 — se quita el vínculo `farmer_farms` que creó el procesado y
-      // el espejo `farmers.farm_id`.
+      // Spec 94 — se quita el vínculo `farmer_farms` que creó el procesado
+      // (spec 104, etapa C: ya no hay espejo `farmers.farm_id`).
       await manager.query(
         `DELETE FROM farmer_farms
           WHERE farmer_id = $1 AND farm_id = $2 AND source = 'public_process'`,
-        [farmerId, entry.farm.farmId],
-      );
-      await manager.query(
-        'UPDATE farmers SET farm_id = NULL WHERE id = $1 AND farm_id = $2',
         [farmerId, entry.farm.farmId],
       );
       outcome.actions.push('finca desvinculada del productor existente');
@@ -329,14 +325,11 @@ async function revertOne(
 
     if (entry.farm?.mode === 'created') {
       const farmId = entry.farm.farmId;
-      // Spec 94 — usan la finca los productores vinculados (`farmer_farms`),
-      // los del espejo `farmers.farm_id` y las encuestas ancladas a ella.
+      // Spec 94 — usan la finca los productores vinculados (`farmer_farms`)
+      // y las encuestas ancladas a ella.
       const users = await count(
         manager,
         `SELECT (SELECT count(*) FROM farmer_farms WHERE farm_id = $1)
-              + (SELECT count(*) FROM farmers WHERE farm_id = $1
-                    AND NOT EXISTS (SELECT 1 FROM farmer_farms ff
-                                     WHERE ff.farmer_id = farmers.id AND ff.farm_id = $1))
               + (SELECT count(*) FROM surveys WHERE farm_id = $1) AS n`,
         [farmId],
       );

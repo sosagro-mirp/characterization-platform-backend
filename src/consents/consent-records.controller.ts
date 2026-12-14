@@ -37,9 +37,10 @@ export class ConsentRecordsController {
   @ApiOperation({
     summary: 'Registrar la aceptación del consentimiento informado',
     description:
-      'Idempotente por (sessionId, consentDocumentId): un reintento devuelve el registro ya ' +
-      'existente en vez de duplicarlo (200 en vez de 201 en ese caso). Rechaza con 422 si ' +
-      'acceptedDataProcessing no es true.',
+      'Exactamente un ancla: `farmerId` o `surveyId` (400 si no). Idempotente por ' +
+      '(ancla, consentDocumentId): un reintento devuelve el registro ya existente en vez de ' +
+      'duplicarlo (200 en vez de 201 en ese caso). Rechaza con 422 si acceptedDataProcessing ' +
+      'no es true. Spec 104 (etapa C): el ancla `sessionId` se retiró (400).',
   })
   @ApiResponse({ status: 201, description: 'Constancia registrada.' })
   @ApiResponse({
@@ -67,7 +68,13 @@ export class ConsentRecordsController {
   @Roles(ROLES.ADMIN, ROLES.RESEARCHER)
   @ApiOperation({ summary: 'Listar constancias de consentimiento' })
   @ApiQuery({ name: 'farmerId', required: false, format: 'uuid' })
-  @ApiQuery({ name: 'sessionId', required: false, format: 'uuid' })
+  @ApiQuery({
+    name: 'sessionId',
+    required: false,
+    format: 'uuid',
+    description:
+      'Histórico: constancias ancladas a una sesión de campaña (spec 104, solo lectura).',
+  })
   @ApiQuery({ name: 'consentDocumentId', required: false, format: 'uuid' })
   @ApiQuery({
     name: 'surveyId',

@@ -1,0 +1,50 @@
+import { MigrationInterface, QueryRunner } from 'typeorm';
+
+// Spec 104 (H8 del spec 83), etapa C — retirar `farmers.farm_id` (DH8-7).
+//
+// La columna era el ESPEJO de la finca principal desde el spec 94: la fuente de
+// verdad es `farmer_farms` (`is_primary`) y `farm` en la API se calcula desde
+// ahí. Solo se retira la columna; el campo `farm` sigue en el contrato.
+//
+// Antes de borrar, se aborta si algún productor tiene en `farm_id` una finca
+// sin vínculo en `farmer_farms`: esa relación se perdería (el backfill del
+// spec 94 los vinculó a todos, así que no debería haber ninguno).
+//
+// Reversible: el `down` recrea la columna (con su FK `ON DELETE SET NULL`) y la
+// rellena con la finca principal de `farmer_farms`.
+const FARM_FK = 'FK_5e7f35a34fbefb27118c9b728a4';
+
+export class Spec104DropFarmerFarmId1789700000000 implements MigrationInterface {
+  name = 'Spec104DropFarmerFarmId1789700000000';
+
+  public async up(queryRunner: QueryRunner): Promise<void> {
+    const [orphans] = (await queryRunner.query(
+      `SELECT count(*)::int AS n FROM "farmers" f
+        WHERE f."farm_id" IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM "farmer_farms" ff
+                           WHERE ff."farmer_id" = f."id" AND ff."farm_id" = f."farm_id")`,
+    )) as { n: number }[];
+    if (Number(orphans.n) > 0) {
+      throw new Error(
+        `Spec104DropFarmerFarmId: ${orphans.n} productor(es) tienen en farmers.farm_id ` +
+          'una finca sin vínculo en farmer_farms. Vincularlos antes de retirar la columna.',
+      );
+    }
+    // Borrar la columna arrastra su FK, se llame como se llame.
+    await queryRunner.query(`ALTER TABLE "farmers" DROP COLUMN "farm_id"`);
+  }
+
+  public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`ALTER TABLE "farmers" ADD "farm_id" uuid`);
+    await queryRunner.query(
+      `UPDATE "farmers" f SET "farm_id" = ff."farm_id"
+         FROM "farmer_farms" ff
+        WHERE ff."farmer_id" = f."id" AND ff."is_primary"`,
+    );
+    await queryRunner.query(
+      `ALTER TABLE "farmers" ADD CONSTRAINT "${FARM_FK}"
+         FOREIGN KEY ("farm_id") REFERENCES "farms"("farm_id")
+         ON DELETE SET NULL ON UPDATE NO ACTION`,
+    );
+  }
+}

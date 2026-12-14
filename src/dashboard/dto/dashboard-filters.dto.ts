@@ -123,14 +123,8 @@ export class DashboardFiltersDto {
   @IsString()
   chainStage?: string;
 
-  @ApiPropertyOptional({
-    format: 'uuid',
-    description:
-      'Obsoleto (spec 104, etapa B): se acepta y se ignora. Se retira en la etapa C.',
-  })
-  @IsOptional()
-  @IsUUID()
-  campaignId?: string;
+  // Spec 104 (etapa C, DH8-9): `campaignId` se retiró; enviarlo responde 400
+  // (`forbidNonWhitelisted`).
 
   @ApiPropertyOptional({
     description:

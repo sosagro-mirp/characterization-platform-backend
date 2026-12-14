@@ -85,12 +85,6 @@ export class CreateSurveyDto {
   @IsUUID()
   cropId?: string;
 
-  /** UUID de la sesión de campaña a la que pertenece este survey (opcional) */
-  @ApiPropertyOptional({ format: 'uuid' })
-  @IsOptional()
-  @IsUUID()
-  campaignSessionId?: string;
-
   /** Orden del paso dentro de la campaña al que corresponde este survey (opcional) */
   @ApiPropertyOptional({ example: 1, minimum: 1 })
   @IsOptional()
