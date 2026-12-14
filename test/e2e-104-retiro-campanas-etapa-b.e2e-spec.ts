@@ -17,6 +17,14 @@
  *     /surveys` con `campaignSessionId` existente (201) y
  *     `PATCH /campaign-sessions/:id/sync` (200).
  *
+ * ── Etapa C (2026-12-14) ────────────────────────────────────────────────────
+ * La etapa C retiró por diseño todo lo que este archivo fijaba como contrato
+ * transitorio (C18–C20 de `e2e-104-retiro-campanas-etapa-c`): las rutas de
+ * campañas y sesiones responden 404, `check-duplicate` también, y
+ * `campaignSessionId` en `POST /surveys` y `campaignId` en el dashboard
+ * responden 400. Cada caso conserva su nombre y su criterio de origen, y ahora
+ * comprueba el contrato de la etapa C que lo reemplaza.
+ *
  * ENTORNO: SOLO desarrollo (Neon `sosagro-dev`). Datos `Spec104B`, se borran
  * en `afterAll`.
  */
@@ -76,9 +84,9 @@ describe('Spec 104 — retiro de campañas, etapa B (e2e)', () => {
     return (login.body as { accessToken: string }).accessToken;
   }
 
-  function expectRetired(res: request.Response, label: string) {
-    expect({ label, status: res.status }).toEqual({ label, status: 410 });
-    expect((res.body as { code?: string }).code).toBe('CAMPAIGNS_RETIRED');
+  // Etapa C: lo que en la etapa B respondía 410 ya no existe (404).
+  function expectGone(res: request.Response, label: string) {
+    expect({ label, status: res.status }).toEqual({ label, status: 404 });
   }
 
   beforeAll(async () => {
@@ -156,29 +164,32 @@ describe('Spec 104 — retiro de campañas, etapa B (e2e)', () => {
     await app.close();
   });
 
-  it('C14 — GET /campaigns/active responde 200 []', async () => {
-    const res = await http().get('/api/campaigns/active').expect(200);
-    expect(res.body).toEqual([]);
+  // Etapa C (C18): `/campaigns/active` ya no existe.
+  it('C14 — GET /campaigns/active ya no existe (404, etapa C)', async () => {
+    await http().get('/api/campaigns/active').expect(404);
   });
 
-  it('C15 — la captura por campañas responde 410', async () => {
-    expectRetired(
+  // Etapa C (C18): las rutas de captura por campañas ya no existen.
+  it('C15 — la captura por campañas ya no existe (404, etapa C)', async () => {
+    expectGone(
       await http().get(`/api/campaigns/${campaignId}/render`),
       'render',
     );
-    expectRetired(
+    expectGone(
       await http()
         .get(`/api/campaign-sessions/${sessionId}/next-step`)
         .set(auth(pollsterToken)),
       'next-step',
     );
-    expectRetired(
+    expectGone(
       await http()
         .get('/api/campaign-sessions/last-farmer')
         .set(auth(pollsterToken)),
       'last-farmer',
     );
-    expectRetired(
+    // `check-duplicate` ya no existe: la ruta cae en `GET /surveys/:id`, que
+    // no está definida (404).
+    expectGone(
       await http()
         .get('/api/surveys/check-duplicate')
         .query({ farmerId, instrumentId, campaignId })
@@ -187,37 +198,38 @@ describe('Spec 104 — retiro de campañas, etapa B (e2e)', () => {
     );
   });
 
-  it('C17 — POST /campaign-sessions sigue aceptándose (DH8-13)', async () => {
-    const res = await http()
+  // Etapa C (C18): la ingesta heredada se retiró; la sesión no se crea.
+  it('C17 — POST /campaign-sessions ya no existe (404, etapa C)', async () => {
+    await http()
       .post('/api/campaign-sessions')
       .set(auth(pollsterToken))
       .send({ campaignId, farmerId })
-      .expect(201);
-    expect((res.body as { sessionId?: string }).sessionId).toBeDefined();
+      .expect(404);
   });
 
-  it('C16 — el dashboard acepta campaignId y lo ignora', async () => {
-    const without = await http().get('/api/dashboard/summary').expect(200);
-    const withFilter = await http()
+  // Etapa C (C19, DH8-9): `campaignId` se retiró del DTO del dashboard.
+  it('C16 — el dashboard rechaza campaignId (400, etapa C)', async () => {
+    await http().get('/api/dashboard/summary').expect(200);
+    await http()
       .get('/api/dashboard/summary')
       .query({ campaignId })
-      .expect(200);
-    expect(withFilter.body).toEqual(without.body);
+      .expect(400);
   });
 
-  it('C17 — POST /surveys con campaignSessionId existente sigue aceptándose', async () => {
-    const res = await http()
+  // Etapa C (C19): `campaignSessionId` se retiró de `CreateSurveyDto`.
+  it('C17 — POST /surveys con campaignSessionId responde 400 (etapa C)', async () => {
+    await http()
       .post('/api/surveys')
       .set(auth(pollsterToken))
       .send({ instrumentIds: [instrumentId], campaignSessionId: sessionId })
-      .expect(201);
-    surveyIds.push((res.body as { surveyId: string }).surveyId);
+      .expect(400);
   });
 
-  it('C17 — PATCH /campaign-sessions/:id/sync sigue aceptándose', async () => {
+  // Etapa C (C18): las rutas de sesiones ya no existen.
+  it('C17 — PATCH /campaign-sessions/:id/sync ya no existe (404, etapa C)', async () => {
     await http()
       .patch(`/api/campaign-sessions/${sessionId}/sync`)
       .set(auth(adminToken))
-      .expect(200);
+      .expect(404);
   });
 });

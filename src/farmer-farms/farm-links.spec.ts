@@ -102,7 +102,9 @@ describe('linkFarmerToFarm (spec 94, D1)', () => {
   }
   const sqls = (calls: Call[]) => calls.map((c) => c.sql);
 
-  it('el primer vínculo queda principal aunque no se indique y actualiza el espejo', async () => {
+  // Spec 104 (etapa C): el espejo `farmers.farm_id` se retiró; ningún cambio
+  // de principal escribe ya en `farmers`.
+  it('el primer vínculo queda principal aunque no se indique y no escribe en farmers', async () => {
     const { manager, calls } = stateful({});
     const result = await linkFarmerToFarm(manager, {
       farmerId: 'p-1',
@@ -114,7 +116,7 @@ describe('linkFarmerToFarm (spec 94, D1)', () => {
     expect(all.some((s) => s.startsWith('INSERT INTO farmer_farms'))).toBe(
       true,
     );
-    expect(all).toContain('UPDATE farmers SET farm_id = $2 WHERE id = $1');
+    expect(all.some((s) => s.startsWith('UPDATE farmers'))).toBe(false);
     // No había principal que desplazar.
     expect(all.some((s) => s.includes('SET is_primary = false'))).toBe(false);
     const insert = calls.find((c) => c.sql.startsWith('INSERT INTO'));
@@ -141,7 +143,7 @@ describe('linkFarmerToFarm (spec 94, D1)', () => {
     const insert = all.findIndex((s) => s.startsWith('INSERT INTO'));
     expect(displace).toBeGreaterThanOrEqual(0);
     expect(displace).toBeLessThan(insert);
-    expect(all).toContain('UPDATE farmers SET farm_id = $2 WHERE id = $1');
+    expect(all.some((s) => s.startsWith('UPDATE farmers'))).toBe(false);
   });
 
   it('con otra principal y sin isPrimary, el vínculo nuevo NO es principal y no toca el espejo', async () => {
@@ -169,13 +171,12 @@ describe('linkFarmerToFarm (spec 94, D1)', () => {
 });
 
 describe('promoteToPrimary / addFarmCrops', () => {
-  it('promoteToPrimary libera la anterior, marca la nueva y actualiza el espejo', async () => {
+  it('promoteToPrimary libera la anterior y marca la nueva (spec 104: sin espejo)', async () => {
     const { manager, calls } = fakeManager();
     await promoteToPrimary(manager, 'p-1', 'f-2');
     expect(calls.map((c) => c.sql)).toEqual([
       expect.stringContaining('SET is_primary = false'),
       expect.stringContaining('SET is_primary = true'),
-      'UPDATE farmers SET farm_id = $2 WHERE id = $1',
     ]);
   });
 
@@ -225,14 +226,14 @@ describe('resolveFarmerFarmId (spec 94)', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('sin vínculo principal, usa el espejo farmers.farm_id', async () => {
+  // Spec 104 (etapa C): el espejo `farmers.farm_id` se retiró; sin vínculo
+  // principal ya no se consulta `farmers`.
+  it('sin vínculo principal no usa el espejo farmers.farm_id (retirado)', async () => {
     const { manager, calls } = fakeManager((sql) =>
       sql.includes('FROM farmers') ? [{ farm_id: 'farm-legacy' }] : [],
     );
-    await expect(resolveFarmerFarmId(manager, 'f-1')).resolves.toBe(
-      'farm-legacy',
-    );
-    expect(calls).toHaveLength(2);
+    await expect(resolveFarmerFarmId(manager, 'f-1')).resolves.toBeNull();
+    expect(calls).toHaveLength(1);
   });
 
   it('sin vínculo ni espejo, devuelve null', async () => {

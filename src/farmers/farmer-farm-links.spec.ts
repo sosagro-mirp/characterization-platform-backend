@@ -119,9 +119,8 @@ describe('FarmersService — vínculo productor–finca (spec 94)', () => {
         isPrimary: true,
         source: 'admin',
       });
-      expect(queries).toContain(
-        'UPDATE farmers SET farm_id = $2 WHERE id = $1',
-      );
+      // Spec 104 (etapa C): el espejo `farmers.farm_id` se retiró.
+      expect(queries.some((q) => q.startsWith('UPDATE farmers'))).toBe(false);
     });
 
     it('respeta el rol indicado', async () => {
@@ -186,7 +185,7 @@ describe('FarmersService — vínculo productor–finca (spec 94)', () => {
       );
     });
 
-    it('isPrimary:true libera la principal anterior y actualiza el espejo', async () => {
+    it('isPrimary:true libera la principal anterior (spec 104: sin espejo)', async () => {
       await service.updateFarmLink(FARMER_ID, FARM_ID, { isPrimary: true });
       const displace = queries.findIndex((q) =>
         q.includes('SET is_primary = false'),
@@ -196,9 +195,7 @@ describe('FarmersService — vínculo productor–finca (spec 94)', () => {
       );
       expect(displace).toBeGreaterThanOrEqual(0);
       expect(displace).toBeLessThan(promote);
-      expect(queries).toContain(
-        'UPDATE farmers SET farm_id = $2 WHERE id = $1',
-      );
+      expect(queries.some((q) => q.startsWith('UPDATE farmers'))).toBe(false);
     });
 
     it('cambia solo el rol sin tocar la principal', async () => {

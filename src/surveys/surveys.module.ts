@@ -2,6 +2,9 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ActorType } from 'src/actor-types/entities/actor-type.entity';
 import { CampaignSession } from 'src/campaign-sessions/entities/campaign-session.entity';
+import { Campaign } from 'src/campaigns/entities/campaign.entity';
+import { CampaignStep } from 'src/campaigns/entities/campaign-step.entity';
+import { StepCondition } from 'src/campaigns/entities/step-condition.entity';
 import { Department } from 'src/departments/entities/department.entity';
 import { Farm } from 'src/farms/entities/farm.entity';
 import { Farmer } from 'src/farmers/entities/farmer.entity';
@@ -31,8 +34,14 @@ import { MediaAttachmentsModule } from 'src/media-attachments/media-attachments.
       Department,
       Town,
       TypeOfCrop,
-      CampaignSession,
       Response,
+      // Spec 104 (etapa C) — las campañas ya no tienen módulo propio: sus
+      // entidades se registran aquí para la lectura histórica (encuestas con
+      // sesión, constancias por sesión y conteos del borrado de productores).
+      Campaign,
+      CampaignStep,
+      StepCondition,
+      CampaignSession,
     ]),
     ConsentsModule,
     FarmerExtractionModule,

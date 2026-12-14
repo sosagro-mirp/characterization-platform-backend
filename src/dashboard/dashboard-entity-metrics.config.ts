@@ -27,7 +27,6 @@ export const RESPONSE_DERIVED_FILTERS = [
   'tenure',
   'chainStage',
   'actorTypeId',
-  'campaignId',
   'dateFrom',
   'dateTo',
 ];

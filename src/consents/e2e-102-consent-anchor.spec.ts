@@ -116,9 +116,6 @@ describe('Consentimiento con ancla sin sesión (spec 102)', () => {
 
     it('con dos anclas responde 400 y no persiste', async () => {
       await expect(
-        service.create(baseDto({ sessionId: SESSION_ID, farmerId: FARMER_ID })),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      await expect(
         service.create(baseDto({ farmerId: FARMER_ID, surveyId: SURVEY_ID })),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(recordsRepository.save).not.toHaveBeenCalled();
@@ -171,12 +168,15 @@ describe('Consentimiento con ancla sin sesión (spec 102)', () => {
     });
   });
 
-  describe('C12 — el contrato con sessionId no cambia', () => {
-    it('sigue creando la constancia anclada a la sesión', async () => {
-      const result = await service.create(baseDto({ sessionId: SESSION_ID }));
-      expect(result.created).toBe(true);
-      const created = recordsRepository.create.mock.calls[0][0];
-      expect(created.session).toMatchObject({ sessionId: SESSION_ID });
+  // Spec 104 (etapa C): el ancla `sessionId` se retiró. Por HTTP la rechaza el
+  // DTO (400, `forbidNonWhitelisted`, ver `test/e2e-104-…-etapa-c`); el
+  // servicio ya no la reconoce: sola, cuenta como «sin ancla».
+  describe('C12 — el ancla sessionId ya no existe (spec 104, etapa C)', () => {
+    it('una petición solo con sessionId responde 400 y no persiste', async () => {
+      await expect(
+        service.create(baseDto({ sessionId: SESSION_ID })),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(recordsRepository.save).not.toHaveBeenCalled();
     });
   });
 });

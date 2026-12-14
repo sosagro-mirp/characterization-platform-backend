@@ -5,8 +5,10 @@ import type { MetadataCatalogKind } from '../../options-question/metadata-catalo
  *
  * Fuente única de las claves `entidad.campo` que `Question.systemField` puede
  * tomar: la validan la API de preguntas, la extracción, el dashboard, el
- * editor web y el MCP. Las claves renombradas siguen aceptándose como `aliases`
- * (lectura y escritura) hasta H8; al guardar se normaliza a la canónica.
+ * editor web y el MCP. Spec 104 (etapa C, DH8-8): los alias de las claves
+ * renombradas por el spec 97 (`farm.mainCrop`, `crop.<cultivo>`) se retiraron:
+ * esas claves ya no se reconocen y `aliases` queda vacío en todo el catálogo
+ * (se conserva en el contrato de `GET /system-fields`).
  */
 
 export type SystemFieldEntity = 'farmer' | 'farm' | 'farmCrop';
@@ -38,7 +40,7 @@ export interface SystemFieldDef {
   metadataCatalog: MetadataCatalogKind | null;
   label: string;
   status: SystemFieldStatus;
-  /** Claves viejas que resuelven a esta. */
+  /** Claves viejas que resuelven a esta. Vacío desde el spec 104 (etapa C). */
   aliases: string[];
   /** La columna admite varias opciones (se concatenan): el destino puede repetirse en un instrumento. */
   multiValue?: boolean;
@@ -335,7 +337,6 @@ export const SYSTEM_FIELDS: readonly SystemFieldDef[] = [
     metadataCatalog: 'crop',
     label: 'Finca · Cultivos',
     status: 'active',
-    aliases: ['farm.mainCrop'],
   }),
   entry('farm', 'location', {
     dataType: 'text',
@@ -354,7 +355,6 @@ export const SYSTEM_FIELDS: readonly SystemFieldDef[] = [
       metadataCatalog: 'crop',
       label: `Finca · ${label}`,
       status: 'active',
-      aliases: [`crop.${flag}`],
     }),
   ),
 ];

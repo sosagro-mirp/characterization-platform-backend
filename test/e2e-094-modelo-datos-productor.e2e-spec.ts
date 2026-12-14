@@ -45,6 +45,17 @@
  * documento de consentimiento (las constancias de C10 lo necesitan). Identidades con
  * prefijo `Spec94` y documentos `94<RUN><nn>`. Todo se elimina en `afterAll`.
  *
+ * Spec 104 (etapa C): se quitaron C1, C2, C4 y C10 y el caso de backfill de C3.
+ * Ejecutaban las migraciones `Spec94*` y `spec94:verify` sobre datos «pre-H3»
+ * que necesitan `farmers.farm_id` (retirada por `Spec104DropFarmerFarmId`) y
+ * sesiones de campaña; esas migraciones ya corrieron en producción y su
+ * resultado lo cubren los casos vigentes. También se quitó `extract-crops`
+ * (retirado): la extracción del batch (spec 95) ya ancla la encuesta y suma
+ * los cultivos. Las encuestas ya no se crean con `campaignSessionId` (400): se
+ * anclan al productor. C8 conserva el camino legado de `GET /surveys?farmerId`
+ * (DH8-6) con una encuesta histórica sembrada por SQL. La pregunta de cultivo
+ * usa la clave canónica `farm.crops` (sin alias del spec 97).
+ *
  * ENTORNO: SOLO contra la base de desarrollo (`DATABASE_URL` activa del
  * `.env`, Neon `sosagro-dev`), NUNCA contra producción. Recomendado
  * `--runInBand`: los casos de backfill toman locks amplios dentro de su
@@ -56,9 +67,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getOptionsToken } from '@nestjs/throttler';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { DataSource, EntityManager, QueryRunner } from 'typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
 import * as bcrypt from 'bcrypt';
-import * as fs from 'fs';
 import * as path from 'path';
 import { AppModule } from '../src/app.module';
 
@@ -94,7 +104,7 @@ const SYSTEM_FIELD: Record<FieldKey, string | null> = {
   farmName: 'farm.name',
   vereda: 'farm.vereda',
   corregimiento: 'farm.corregimiento',
-  mainCrop: 'farm.mainCrop',
+  mainCrop: 'farm.crops',
   note: null,
 };
 
@@ -189,20 +199,6 @@ interface ResponseItem {
   textValue?: string;
 }
 
-/** Contrato mínimo de una migración TypeORM, cargada por su clase. */
-interface MigrationLike {
-  up(queryRunner: QueryRunner): Promise<void>;
-  down(queryRunner: QueryRunner): Promise<void>;
-}
-
-/**
- * Contrato asumido de `src/database/spec94/verify.ts` (`pnpm spec94:verify`):
- * una función de solo lectura que recibe un `EntityManager` (para poder
- * correr dentro de una transacción) y devuelve un informe serializable. El
- * informe debe LISTAR los ids de las constancias no anclables (C10).
- */
-type Spec94Verify = (manager: EntityManager) => Promise<unknown>;
-
 /** Firma del chequeo de dependientes de `snapshot.ts` (C12). */
 type AssertNoUnknownDependents = (ds: DataSource) => Promise<void>;
 
@@ -224,44 +220,6 @@ function loadModule(relativePath: string): Record<string, unknown> {
   }
 }
 
-/**
- * Carga la migración `src/migrations/<timestamp>-<prefix>.ts` y devuelve una
- * instancia de la clase exportada cuyo nombre empieza por `<prefix>` (patrón
- * del repo: `Spec84ArchiveAndCorregimiento1788100000000`).
- */
-function loadMigration(prefix: string): MigrationLike {
-  const dir = path.join(SRC_DIR, 'migrations');
-  const file = fs.readdirSync(dir).find((f) => f.endsWith(`-${prefix}.ts`));
-  if (!file) {
-    throw new Error(
-      `spec 94: falta la migración src/migrations/<timestamp>-${prefix}.ts`,
-    );
-  }
-  const mod = loadModule(path.join('migrations', file.replace(/\.ts$/, '')));
-  const entry = Object.entries(mod).find(
-    ([name, value]) => name.startsWith(prefix) && typeof value === 'function',
-  );
-  if (!entry) {
-    throw new Error(
-      `spec 94: ${file} no exporta una clase ${prefix}<timestamp>`,
-    );
-  }
-  const Ctor = entry[1] as new () => MigrationLike;
-  return new Ctor();
-}
-
-/** `src/database/spec94/verify.ts` — acepta `verifySpec94` o `verify`. */
-function loadVerify(): Spec94Verify {
-  const mod = loadModule(path.join('database', 'spec94', 'verify'));
-  const fn = mod.verifySpec94 ?? mod.verify;
-  if (typeof fn !== 'function') {
-    throw new Error(
-      'spec 94: src/database/spec94/verify.ts debe exportar `verifySpec94(manager)` (o `verify`)',
-    );
-  }
-  return fn as Spec94Verify;
-}
-
 // ─── suite ──────────────────────────────────────────────────────────────────
 
 describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
@@ -273,8 +231,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
 
   const typeId: Record<string, string> = {};
   const cropId = {} as Record<CropName, string>;
-  let consentDocumentId: string;
-  let createdConsentDocumentId: string | null = null;
 
   const instrumentId = {} as Record<InstrumentKey, string>;
   /** q[instrumento][campo] = questionId */
@@ -398,9 +354,9 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
   }
 
   /**
-   * Siembra el estado POST-H3 de un productor con finca: finca, productor con
-   * `farm_id` espejo y su fila en `farmer_farms` (principal). Hoy la última
-   * inserción falla (la tabla no existe): el caso que la usa queda en rojo.
+   * Siembra el estado POST-H3 de un productor con finca: finca, productor y
+   * su fila en `farmer_farms` (principal). Spec 104 (etapa C): sin el espejo
+   * `farmers.farm_id`.
    */
   async function seedLinkedFarmer(fields: {
     tag: string;
@@ -436,13 +392,12 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
       }
     }
     const farmer = await ds.query<{ id: string }[]>(
-      `INSERT INTO farmers (id, name, document_id, phone, farm_id)
-       VALUES (gen_random_uuid(), $1, $2, $3, $4) RETURNING id`,
+      `INSERT INTO farmers (id, name, document_id, phone)
+       VALUES (gen_random_uuid(), $1, $2, $3) RETURNING id`,
       [
         fields.name ?? `Spec94 ${fields.tag} Productor`,
         doc,
         fields.phone ?? null,
-        farmId,
       ],
     );
     const farmerId = farmer[0].id;
@@ -510,10 +465,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     );
   }
 
-  function extractCrops(surveyId: string) {
-    return auth(http().post(`/api/surveys/${surveyId}/extract-crops`)).send({});
-  }
-
   async function surveyAnchors(surveyId: string) {
     const rows = await ds.query<
       {
@@ -565,16 +516,9 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     return farmer.farmerId ?? farmer.id ?? '';
   }
 
-  // ── helpers del backfill (transacción siempre revertida) ─────────────────
-
-  /** `QueryRunner.query` no es genérico: envoltorio tipado. */
-  async function qrq<T>(
-    qr: QueryRunner,
-    sql: string,
-    params: unknown[] = [],
-  ): Promise<T> {
-    return (await qr.query(sql, params)) as T;
-  }
+  // ── helpers de transacción (siempre revertida) ──────────────────────────
+  // Spec 104 (etapa C): sin los helpers del backfill del 94 (`seedPreH3`,
+  // `seedState`), que sembraban `farmers.farm_id`.
 
   async function withRollback<T>(
     fn: (qr: QueryRunner) => Promise<T>,
@@ -604,211 +548,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     }
     await qr.query('ROLLBACK TO SAVEPOINT spec94_expect_error');
     expect(failed).toBe(true);
-  }
-
-  interface PreH3Seed {
-    farmA: string;
-    farmB: string;
-    farmerA: string;
-    farmerB: string;
-    /** Sesión S1 (productor A, cultivo de sesión Cacao) — s1a es la primera. */
-    sessionS1: string;
-    s1a: string;
-    s1b: string;
-    /** Sesión S2 (productor B, sin cultivos de sesión). */
-    s2: string;
-    /** Productor A directo, sin sesión; las respuestas resuelven Café. */
-    s3: string;
-    /** Productor A directo, sin sesión ni cultivo resoluble → ambiguo. */
-    s4: string;
-    /** Sesión S5 sin productor; su encuesta s5 sí lo tiene (B). */
-    sessionS5: string;
-    s5: string;
-    /** Sesión S6 abandonada: sin productor ni encuestas. */
-    sessionS6: string;
-    consentBySession: string;
-    consentBySurvey: string;
-    consentOrphan: string;
-    surveys: string[];
-    consents: string[];
-    sessions: string[];
-  }
-
-  /**
-   * Siembra, dentro de la transacción, el estado "pre-H3" (datos tal como los
-   * dejó el modelo anterior): encuestas sin anclajes, productores con
-   * `farmers.farm_id`, constancias sin productor. Con `withFarmerFarms` se
-   * agrega lo que ya habría hecho la migración 1 (`Spec94CreateFarmerFarms`):
-   * la finca principal en `farmer_farms`, `source = 'backfill'`.
-   */
-  async function seedPreH3(
-    qr: QueryRunner,
-    withFarmerFarms: boolean,
-  ): Promise<PreH3Seed> {
-    const one = async (sql: string, params: unknown[]): Promise<string> => {
-      const rows = await qrq<Record<string, string>[]>(qr, sql, params);
-      return Object.values(rows[0])[0];
-    };
-    const farm = (name: string) =>
-      one(
-        `INSERT INTO farms (farm_id, name) VALUES (gen_random_uuid(), $1) RETURNING farm_id`,
-        [name],
-      );
-    const farmA = await farm(`Spec94 BF Finca A ${RUN}`);
-    const farmB = await farm(`Spec94 BF Finca B ${RUN}`);
-    for (const [f, c] of [
-      [farmA, cropId['Café']],
-      [farmA, cropId['Cacao']],
-      [farmB, cropId['Café']],
-    ]) {
-      await qr.query(
-        `INSERT INTO farms_crops (farm_id, crop_id) VALUES ($1, $2)`,
-        [f, c],
-      );
-    }
-    const farmer = (name: string, farmId: string) =>
-      one(
-        `INSERT INTO farmers (id, name, document_id, farm_id)
-         VALUES (gen_random_uuid(), $1, $2, $3) RETURNING id`,
-        [name, newDoc(), farmId],
-      );
-    const farmerA = await farmer('Spec94 BF Productor A', farmA);
-    const farmerB = await farmer('Spec94 BF Productor B', farmB);
-    if (withFarmerFarms) {
-      for (const [fr, fm] of [
-        [farmerA, farmA],
-        [farmerB, farmB],
-      ]) {
-        await qr.query(
-          `INSERT INTO farmer_farms (farmer_farm_id, farmer_id, farm_id, role, is_primary, source)
-           VALUES (gen_random_uuid(), $1, $2, 'producer', true, 'backfill')`,
-          [fr, fm],
-        );
-      }
-    }
-
-    const campaignId = await one(
-      `INSERT INTO campaigns (campaign_id, name, is_active)
-       VALUES (gen_random_uuid(), $1, true) RETURNING campaign_id`,
-      [`E2E 094 BF Campaña ${RUN}`],
-    );
-    const session = (farmerId: string | null) =>
-      one(
-        `INSERT INTO campaign_sessions (session_id, campaign_id, user_id, farmer_id, sincronized)
-         VALUES (gen_random_uuid(), $1, $2, $3, true) RETURNING session_id`,
-        [campaignId, adminUserId, farmerId],
-      );
-    const sessionS1 = await session(farmerA);
-    const sessionS2 = await session(farmerB);
-    const sessionS5 = await session(null);
-    const sessionS6 = await session(null);
-    await qr.query(
-      `INSERT INTO campaign_sessions_crops (campaign_sessions_session_id, types_of_crops_crop_id)
-       VALUES ($1, $2)`,
-      [sessionS1, cropId['Cacao']],
-    );
-
-    const survey = (
-      sessionId: string | null,
-      farmerId: string | null,
-      createdAt: string,
-    ) =>
-      one(
-        `INSERT INTO surveys (survey_id, user_id, campaign_session_id, farmer_id, sincronized, created_at)
-         VALUES (gen_random_uuid(), $1, $2, $3, true, $4::timestamp) RETURNING survey_id`,
-        [adminUserId, sessionId, farmerId, createdAt],
-      );
-    const s1a = await survey(sessionS1, null, '2026-01-01T08:00:00');
-    const s1b = await survey(sessionS1, null, '2026-01-01T09:00:00');
-    const s2 = await survey(sessionS2, null, '2026-01-02T08:00:00');
-    const s3 = await survey(null, farmerA, '2026-01-03T08:00:00');
-    const s4 = await survey(null, farmerA, '2026-01-04T08:00:00');
-    const s5 = await survey(sessionS5, farmerB, '2026-01-05T08:00:00');
-    const surveys = [s1a, s1b, s2, s3, s4, s5];
-    for (const s of surveys) {
-      await qr.query(
-        `INSERT INTO surveys_instruments (survey_id, instrument_id) VALUES ($1, $2)`,
-        [s, instrumentId.nonReg],
-      );
-      await qr.query(
-        `INSERT INTO responses (response_id, survey_id, question_id, text_value)
-         VALUES (gen_random_uuid(), $1, $2, 'Spec94 BF nota')`,
-        [s, q.nonReg.note],
-      );
-    }
-    // s3: las respuestas resuelven un único cultivo (Café) de una finca con dos.
-    await qr.query(
-      `INSERT INTO responses (response_id, survey_id, question_id, option_id)
-       VALUES (gen_random_uuid(), $1, $2, $3)`,
-      [s3, q.nonReg.mainCrop, cropOpt.nonReg['Café']],
-    );
-
-    const consent = (sessionId: string | null, surveyId: string | null) =>
-      one(
-        `INSERT INTO consent_records (consent_record_id, consent_document_id, session_id, survey_id,
-                                      accepted_data_processing, accepted_at, recorded_by)
-         VALUES (gen_random_uuid(), $1, $2, $3, true, now(), $4) RETURNING consent_record_id`,
-        [consentDocumentId, sessionId, surveyId, adminUserId],
-      );
-    const consentBySession = await consent(sessionS1, null);
-    const consentBySurvey = await consent(null, s3);
-    const consentOrphan = await consent(sessionS6, null);
-
-    return {
-      farmA,
-      farmB,
-      farmerA,
-      farmerB,
-      sessionS1,
-      s1a,
-      s1b,
-      s2,
-      s3,
-      s4,
-      sessionS5,
-      s5,
-      sessionS6,
-      consentBySession,
-      consentBySurvey,
-      consentOrphan,
-      surveys,
-      consents: [consentBySession, consentBySurvey, consentOrphan],
-      sessions: [sessionS1, sessionS2, sessionS5, sessionS6],
-    };
-  }
-
-  /** Estado comparable de lo sembrado (para idempotencia y `down`). */
-  async function seedState(qr: QueryRunner, seed: PreH3Seed) {
-    return {
-      surveys: await qrq<unknown[]>(
-        qr,
-        `SELECT survey_id, farmer_id, farm_id, farm_crop_id, crop_id
-           FROM surveys WHERE survey_id = ANY($1::uuid[]) ORDER BY survey_id`,
-        [seed.surveys],
-      ),
-      consents: await qrq<unknown[]>(
-        qr,
-        `SELECT consent_record_id, farmer_id, survey_id, session_id
-           FROM consent_records WHERE consent_record_id = ANY($1::uuid[])
-          ORDER BY consent_record_id`,
-        [seed.consents],
-      ),
-      sessions: await qrq<unknown[]>(
-        qr,
-        `SELECT session_id, farmer_id FROM campaign_sessions
-          WHERE session_id = ANY($1::uuid[]) ORDER BY session_id`,
-        [seed.sessions],
-      ),
-    };
-  }
-
-  async function seedRow<T>(
-    qr: QueryRunner,
-    sql: string,
-    params: unknown[],
-  ): Promise<T> {
-    const rows = await qrq<T[]>(qr, sql, params);
-    return rows[0];
   }
 
   // ── montaje ──────────────────────────────────────────────────────────────
@@ -851,29 +590,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
       [[...CROP_NAMES]],
     )) {
       cropId[row.name as CropName] = row.crop_id;
-    }
-
-    // Documento de consentimiento publicado (backlog: `sosagro-dev` no trae
-    // ninguno). Se crea solo si falta y se elimina en afterAll.
-    const published = await ds.query<{ consent_document_id: string }[]>(
-      `SELECT consent_document_id FROM consent_documents
-        WHERE status = 'published' ORDER BY published_at DESC LIMIT 1`,
-    );
-    if (published.length) {
-      consentDocumentId = published[0].consent_document_id;
-    } else {
-      const created = await ds.query<{ consent_document_id: string }[]>(
-        `INSERT INTO consent_documents (consent_document_id, version, title, body,
-            data_processing_clause, multimedia_clause, rights_clause,
-            responsible_entity, contact_email, status, published_at)
-         VALUES (gen_random_uuid(), $1, 'E2E 094 Consentimiento', 'Cuerpo de prueba',
-            'Cláusula de datos', 'Cláusula multimedia', 'Cláusula de derechos',
-            'SosAgro 4.C (prueba)', 'e2e-094@test.local', 'published', now())
-         RETURNING consent_document_id`,
-        [`e2e094-${RUN}`],
-      );
-      consentDocumentId = created[0].consent_document_id;
-      createdConsentDocumentId = consentDocumentId;
     }
 
     await buildInstrument('reg');
@@ -964,284 +680,55 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
         instrumentId[key],
       ]);
     }
-    if (createdConsentDocumentId) {
-      await safe(`DELETE FROM consent_records WHERE consent_document_id = $1`, [
-        createdConsentDocumentId,
-      ]);
-      await safe(
-        `DELETE FROM consent_documents WHERE consent_document_id = $1`,
-        [createdConsentDocumentId],
-      );
-    }
     await safe(`DELETE FROM users WHERE email LIKE $1`, [
       `${PREFIX}-%@test.local`,
     ]);
     await app.close();
   });
 
-  // ═════════════════════════════════════════════════════════════════════════
-  // C1 — farmer_farms tras la migración 1
-  // ═════════════════════════════════════════════════════════════════════════
-
-  describe('C1 — tras la migración, cada agricultor con farm_id tiene una sola fila principal en farmer_farms y el espejo coincide', () => {
-    it('Spec94CreateFarmerFarms.up crea el vínculo principal (producer, backfill) y la base impide una segunda principal', async () => {
-      // Símbolo esperado: clase `Spec94CreateFarmerFarms<timestamp>` en
-      // src/migrations/<timestamp>-Spec94CreateFarmerFarms.ts.
-      const m1 = loadMigration('Spec94CreateFarmerFarms');
-
-      await withRollback(async (qr) => {
-        // Volver al estado previo a la migración 1 (DDL transaccional: se
-        // revierte con todo lo demás al final).
-        await m1.down(qr);
-        const seed = await seedPreH3(qr, false);
-        await m1.up(qr);
-
-        for (const [farmerId, farmId] of [
-          [seed.farmerA, seed.farmA],
-          [seed.farmerB, seed.farmB],
-        ]) {
-          const links = await qrq<
-            {
-              farm_id: string;
-              role: string;
-              is_primary: boolean;
-              source: string;
-            }[]
-          >(
-            qr,
-            `SELECT farm_id, role, is_primary, source FROM farmer_farms WHERE farmer_id = $1`,
-            [farmerId],
-          );
-          expect(links).toEqual([
-            {
-              farm_id: farmId,
-              role: 'producer',
-              is_primary: true,
-              source: 'backfill',
-            },
-          ]);
-          const mirror = await seedRow<{ farm_id: string }>(
-            qr,
-            `SELECT farm_id FROM farmers WHERE id = $1`,
-            [farmerId],
-          );
-          expect(mirror.farm_id).toBe(farmId);
-        }
-
-        // Índice único parcial `(farmer_id) WHERE is_primary`.
-        await expectSqlError(
-          qr,
-          `INSERT INTO farmer_farms (farmer_farm_id, farmer_id, farm_id, role, is_primary, source)
-           VALUES (gen_random_uuid(), $1, $2, 'producer', true, 'admin')`,
-          [seed.farmerA, seed.farmB],
-        );
-        // `UNIQUE (farmer_id, farm_id)`.
-        await expectSqlError(
-          qr,
-          `INSERT INTO farmer_farms (farmer_farm_id, farmer_id, farm_id, role, is_primary, source)
-           VALUES (gen_random_uuid(), $1, $2, 'worker', false, 'admin')`,
-          [seed.farmerA, seed.farmA],
-        );
-        // `CHECK` sobre el catálogo de roles (D-H3-3).
-        await expectSqlError(
-          qr,
-          `INSERT INTO farmer_farms (farmer_farm_id, farmer_id, farm_id, role, is_primary, source)
-           VALUES (gen_random_uuid(), $1, $2, 'jefe', false, 'admin')`,
-          [seed.farmerA, seed.farmB],
-        );
-      });
-    });
-  });
-
-  // ═════════════════════════════════════════════════════════════════════════
-  // C2 — ninguna encuesta con productor de sesión queda sin farmer_id
-  // ═════════════════════════════════════════════════════════════════════════
-
-  describe('C2 — ninguna encuesta con campaign_session.farmer_id queda con farmer_id NULL', () => {
-    it('Spec94BackfillAnchors.up copia el productor de la sesión a sus encuestas', async () => {
-      // Símbolo esperado: clase `Spec94BackfillAnchors<timestamp>`.
-      const m4 = loadMigration('Spec94BackfillAnchors');
-
-      await withRollback(async (qr) => {
-        const seed = await seedPreH3(qr, true);
-        await m4.up(qr);
-
-        const orphans = await qrq<{ survey_id: string }[]>(
-          qr,
-          `SELECT s.survey_id FROM surveys s
-             JOIN campaign_sessions cs ON cs.session_id = s.campaign_session_id
-            WHERE s.survey_id = ANY($1::uuid[])
-              AND cs.farmer_id IS NOT NULL AND s.farmer_id IS NULL`,
-          [seed.surveys],
-        );
-        expect(orphans).toEqual([]);
-
-        for (const [surveyId, farmerId] of [
-          [seed.s1a, seed.farmerA],
-          [seed.s1b, seed.farmerA],
-          [seed.s2, seed.farmerB],
-        ]) {
-          const row = await seedRow<{ farmer_id: string }>(
-            qr,
-            `SELECT farmer_id FROM surveys WHERE survey_id = $1`,
-            [surveyId],
-          );
-          expect(row.farmer_id).toBe(farmerId);
-        }
-      });
-    });
-
-    it('paso f: la sesión sin productor toma el de sus encuestas', async () => {
-      const m4 = loadMigration('Spec94BackfillAnchors');
-      await withRollback(async (qr) => {
-        const seed = await seedPreH3(qr, true);
-        await m4.up(qr);
-        const session = await seedRow<{ farmer_id: string | null }>(
-          qr,
-          `SELECT farmer_id FROM campaign_sessions WHERE session_id = $1`,
-          [seed.sessionS5],
-        );
-        expect(session.farmer_id).toBe(seed.farmerB);
-        // La sesión abandonada (sin encuestas) sigue sin productor.
-        const abandoned = await seedRow<{ farmer_id: string | null }>(
-          qr,
-          `SELECT farmer_id FROM campaign_sessions WHERE session_id = $1`,
-          [seed.sessionS6],
-        );
-        expect(abandoned.farmer_id).toBeNull();
-      });
-    });
-  });
+  // C1 y C2 (migraciones `Spec94CreateFarmerFarms` y `Spec94BackfillAnchors`)
+  // se quitaron en el spec 104 (etapa C): necesitan `farmers.farm_id`.
 
   // ═════════════════════════════════════════════════════════════════════════
   // C3 — farm_id y farm_crop_id coherentes
   // ═════════════════════════════════════════════════════════════════════════
 
-  describe('C3 — toda encuesta con productor tiene farm_id; farm_crop_id es de su finca y crop_id se deriva', () => {
-    it('backfill: farm_id = finca principal; farm_crop_id por prioridad sesión → respuestas → único de la finca → NULL', async () => {
-      const m4 = loadMigration('Spec94BackfillAnchors');
-
-      await withRollback(async (qr) => {
-        const seed = await seedPreH3(qr, true);
-        await m4.up(qr);
-
-        const anchors = async (surveyId: string) =>
-          seedRow<{
-            farmer_id: string | null;
-            farm_id: string | null;
-            farm_crop_id: string | null;
-            crop_id: string | null;
-            fc_crop_id: string | null;
-            fc_farm_id: string | null;
-          }>(
-            qr,
-            `SELECT s.farmer_id, s.farm_id, s.farm_crop_id, s.crop_id,
-                    fc.crop_id AS fc_crop_id, fc.farm_id AS fc_farm_id
-               FROM surveys s
-               LEFT JOIN farms_crops fc ON fc.farm_crop_id = s.farm_crop_id
-              WHERE s.survey_id = $1`,
-            [surveyId],
-          );
-
-        // Toda encuesta sembrada con productor quedó con finca.
-        const withoutFarm = await qrq<{ survey_id: string }[]>(
-          qr,
-          `SELECT survey_id FROM surveys
-            WHERE survey_id = ANY($1::uuid[]) AND farmer_id IS NOT NULL AND farm_id IS NULL`,
-          [seed.surveys],
-        );
-        expect(withoutFarm).toEqual([]);
-
-        // s1a: único cultivo de la sesión (Cacao), que es cultivo de la finca A.
-        const s1a = await anchors(seed.s1a);
-        expect(s1a.farm_id).toBe(seed.farmA);
-        expect(s1a.fc_crop_id).toBe(cropId['Cacao']);
-        // s2: sesión sin cultivos; la finca B tiene un único cultivo (Café).
-        const s2 = await anchors(seed.s2);
-        expect(s2.farm_id).toBe(seed.farmB);
-        expect(s2.fc_crop_id).toBe(cropId['Café']);
-        // s3: sin sesión; las respuestas resuelven un único cultivo (Café).
-        const s3 = await anchors(seed.s3);
-        expect(s3.farm_id).toBe(seed.farmA);
-        expect(s3.fc_crop_id).toBe(cropId['Café']);
-        // s4: finca con dos cultivos y nada que decida → NULL (ambiguo).
-        const s4 = await anchors(seed.s4);
-        expect(s4.farm_id).toBe(seed.farmA);
-        expect(s4.farm_crop_id).toBeNull();
-
-        for (const row of [s1a, s2, s3]) {
-          expect(row.crop_id).toBe(row.fc_crop_id);
-          expect(row.fc_farm_id).toBe(row.farm_id);
-        }
-      });
-    });
-
+  // Spec 104 (etapa C): se quitó el caso de backfill (migración
+  // `Spec94BackfillAnchors` sobre datos con `farmers.farm_id`). La FK compuesta
+  // sigue vigente.
+  describe('C3 — farm_crop_id es de la finca de la encuesta', () => {
     it('la base rechaza un farm_crop_id que pertenece a otra finca (FK compuesta)', async () => {
       await withRollback(async (qr) => {
-        const seed = await seedPreH3(qr, true);
-        const foreign = await seedRow<{ farm_crop_id: string }>(
-          qr,
-          `SELECT farm_crop_id FROM farms_crops WHERE farm_id = $1 LIMIT 1`,
-          [seed.farmB],
-        );
+        const farm = async (name: string) =>
+          (
+            (await qr.query(
+              `INSERT INTO farms (farm_id, name) VALUES (gen_random_uuid(), $1) RETURNING farm_id`,
+              [name],
+            )) as { farm_id: string }[]
+          )[0].farm_id;
+        const farmA = await farm(`Spec94 FK Finca A ${RUN}`);
+        const farmB = await farm(`Spec94 FK Finca B ${RUN}`);
+        const [foreign] = (await qr.query(
+          `INSERT INTO farms_crops (farm_id, crop_id) VALUES ($1, $2)
+           RETURNING farm_crop_id`,
+          [farmB, cropId['Café']],
+        )) as { farm_crop_id: string }[];
+        const [survey] = (await qr.query(
+          `INSERT INTO surveys (survey_id, user_id, sincronized)
+           VALUES (gen_random_uuid(), $1, true) RETURNING survey_id`,
+          [adminUserId],
+        )) as { survey_id: string }[];
         await expectSqlError(
           qr,
           `UPDATE surveys SET farm_id = $1, farm_crop_id = $2 WHERE survey_id = $3`,
-          [seed.farmA, foreign.farm_crop_id, seed.s4],
+          [farmA, foreign.farm_crop_id, survey.survey_id],
         );
       });
     });
   });
 
-  // ═════════════════════════════════════════════════════════════════════════
-  // C4 — conservación, idempotencia y down exacto
-  // ═════════════════════════════════════════════════════════════════════════
-
-  describe('C4 — el backfill no cambia respuestas, farms_crops ni constancias; es idempotente y su down restaura', () => {
-    it('totales intactos, segunda ejecución sin cambios y down deja los valores originales', async () => {
-      const m4 = loadMigration('Spec94BackfillAnchors');
-
-      await withRollback(async (qr) => {
-        const seed = await seedPreH3(qr, true);
-        const totals = async () => ({
-          responses: await seedRow<{ n: string }>(
-            qr,
-            `SELECT COUNT(*)::text AS n FROM responses WHERE survey_id = ANY($1::uuid[])`,
-            [seed.surveys],
-          ),
-          farmsCrops: await seedRow<{ n: string }>(
-            qr,
-            `SELECT COUNT(*)::text AS n FROM farms_crops WHERE farm_id = ANY($1::uuid[])`,
-            [[seed.farmA, seed.farmB]],
-          ),
-          consents: await seedRow<{ n: string }>(
-            qr,
-            `SELECT COUNT(*)::text AS n FROM consent_records
-              WHERE consent_record_id = ANY($1::uuid[])`,
-            [seed.consents],
-          ),
-        });
-
-        const totalsBefore = await totals();
-        const before = await seedState(qr, seed);
-
-        await m4.up(qr);
-        const afterFirst = await seedState(qr, seed);
-        expect(await totals()).toEqual(totalsBefore);
-        expect(afterFirst).not.toEqual(before);
-
-        // Segunda ejecución: nada cambia (exige DDL de auditoría idempotente).
-        await m4.up(qr);
-        expect(await seedState(qr, seed)).toEqual(afterFirst);
-        expect(await totals()).toEqual(totalsBefore);
-
-        // `down` con `spec94_backfill_audit`: valores originales exactos.
-        await m4.down(qr);
-        expect(await seedState(qr, seed)).toEqual(before);
-        expect(await totals()).toEqual(totalsBefore);
-      });
-    });
-  });
+  // C4 (idempotencia y `down` del backfill) se quitó en el spec 104 (etapa C):
+  // necesita `farmers.farm_id`.
 
   // ═════════════════════════════════════════════════════════════════════════
   // C5 — PATCH /farms/:id archiva en vez de borrar
@@ -1288,14 +775,12 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
         farm: { crops: ['Café', 'Cacao'] },
       });
       const farmId = seeded.farmId!;
-      const { sessionId } = await seedCampaignSession(seeded.farmerId);
+      // Spec 104 (etapa C): encuesta anclada al productor; la extracción del
+      // batch (spec 95) la ancla a la finca y al cultivo.
       const surveyId = await createSurvey('nonReg', {
-        campaignSessionId: sessionId,
-        stepOrder: 1,
+        farmerId: seeded.farmerId,
       });
       await batchOk('nonReg', surveyId, { mainCrop: 'Cacao' });
-      // Spec 94: el batch no extrae; extract-crops ancla la encuesta.
-      expect([200, 201]).toContain((await extractCrops(surveyId)).status);
       const anchored = await surveyAnchors(surveyId);
       expect(anchored.crop_id).toBe(cropId['Cacao']);
       expect(anchored.farm_crop_id).not.toBeNull();
@@ -1444,10 +929,19 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
         [adminUserId, sessionId],
       );
       surveyIds.push(legacy[0].survey_id);
-      const registration = await createSurvey('reg', {
-        campaignSessionId: sessionId,
-        stepOrder: 1,
-      });
+      // Spec 104 (etapa C): `POST /surveys` ya no acepta `campaignSessionId`;
+      // la encuesta de registro histórica de la sesión se siembra por SQL.
+      const reg = await ds.query<{ survey_id: string }[]>(
+        `INSERT INTO surveys (survey_id, user_id, campaign_session_id, sincronized)
+         VALUES (gen_random_uuid(), $1, $2, true) RETURNING survey_id`,
+        [adminUserId, sessionId],
+      );
+      const registration = reg[0].survey_id;
+      surveyIds.push(registration);
+      await ds.query(
+        `INSERT INTO surveys_instruments (survey_id, instrument_id) VALUES ($1, $2)`,
+        [registration, instrumentId.reg],
+      );
 
       const before = await listIds({ farmerId: seeded.farmerId });
       expect(before).toEqual(
@@ -1459,7 +953,7 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
         document: seeded.doc,
         farmName,
       });
-      // Spec 94: el batch no extrae; el cliente llama a extract-farmer.
+      // `extract-farmer` es idempotente tras la extracción del batch.
       await extractFarmer(registration).expect(201);
 
       expect(await listIds({ farmerId: seeded.farmerId })).toEqual(before);
@@ -1467,8 +961,8 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     });
 
     it('?farmId= y ?farmCropId= devuelven solo las encuestas ancladas a esa finca / ese cultivo de finca', async () => {
-      // Dos productores con su finca; cada encuesta se ancla con los
-      // endpoints de transición (extract-farmer + extract-crops).
+      // Dos productores con su finca; cada encuesta se ancla con la
+      // extracción (spec 104, etapa C: sin sesión ni `extract-crops`).
       const anchoredSurvey = async (tag: string, crop: CropName) => {
         const name = `Spec94 ${tag} Productor Filtro`;
         const farmName = `Spec94 Finca ${tag} ${RUN}`;
@@ -1477,11 +971,7 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
           name,
           farm: { name: farmName, crops: ['Café', 'Cacao'] },
         });
-        const { sessionId } = await seedCampaignSession(seeded.farmerId);
-        const surveyId = await createSurvey('reg', {
-          campaignSessionId: sessionId,
-          stepOrder: 1,
-        });
+        const surveyId = await createSurvey('reg');
         await batchOk('reg', surveyId, {
           name,
           document: seeded.doc,
@@ -1489,7 +979,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
           mainCrop: crop,
         });
         await extractFarmer(surveyId).expect(201);
-        expect([200, 201]).toContain((await extractCrops(surveyId)).status);
         return { ...seeded, surveyId };
       };
       const x = await anchoredSurvey('C8x', 'Café');
@@ -1525,46 +1014,51 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
         `INSERT INTO farms_crops (farm_id, crop_id) VALUES ($1, $2)`,
         [secondFarmId, cropId['Café']],
       );
-      const { campaignId, sessionId } = await seedCampaignSession(
-        seeded.farmerId,
+      // Spec 104 (etapa C): sin sesión de campaña ni filtro `campaignId`
+      // (400). Las encuestas se anclan al productor y el dashboard se acota por
+      // el cultivo y por `dateFrom` = hora de la base al empezar este caso (los
+      // KPI descartan `instrumentId`).
+      // `surveys.created_at` es `timestamp` sin zona (hora UTC de la base) y el
+      // filtro compara con la hora local del proceso: se pasa la hora UTC de
+      // la base SIN desfase para que las dos coincidan aunque el proceso de
+      // pruebas no corra en UTC.
+      const [{ dateFrom }] = await ds.query<{ dateFrom: string }[]>(
+        `SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS') AS "dateFrom"`,
       );
-
-      const anchorWithCafe = async (stepOrder: number) => {
-        const s = await createSurvey('nonReg', {
-          campaignSessionId: sessionId,
-          stepOrder,
-        });
+      const anchorWithCafe = async () => {
+        const s = await createSurvey('nonReg', { farmerId: seeded.farmerId });
         await batchOk('nonReg', s, { mainCrop: 'Café' });
-        // Spec 94: el batch no extrae; extract-crops ancla farm_crop_id y
-        // deriva crop_id.
-        expect([200, 201]).toContain((await extractCrops(s)).status);
         return s;
       };
 
       // 1.ª encuesta: anclada a la finca principal original.
-      const first = await anchorWithCafe(1);
+      const first = await anchorWithCafe();
       expect((await surveyAnchors(first)).farm_id).toBe(seeded.farmId);
 
-      // Cambia la finca principal (y el espejo farmers.farm_id).
+      // Cambia la finca principal.
       await auth(http().post(`/api/farmers/${seeded.farmerId}/farms`))
         .send({ farmId: secondFarmId, role: 'producer', isPrimary: true })
         .expect(201);
 
       // 2.ª y 3.ª: ancladas a la nueva principal. Con el conteo antiguo
       // (DISTINCT farmers.farm_id) daría 1; sobre survey.farm_id, 2.
-      const s2 = await anchorWithCafe(2);
-      await anchorWithCafe(3);
+      const s2 = await anchorWithCafe();
+      await anchorWithCafe();
       expect((await surveyAnchors(s2)).farm_id).toBe(secondFarmId);
 
       const summary = await http()
         .get('/api/dashboard/summary')
-        .query({ campaignId, cropId: cropId['Café'] })
+        .query({
+          instrumentId: instrumentId.nonReg,
+          cropId: cropId['Café'],
+          dateFrom,
+        })
         .expect(200);
       expect((summary.body as { count: number }).count).toBe(3);
 
       const kpis = await http()
         .get('/api/dashboard/kpis')
-        .query({ campaignId })
+        .query({ cropId: cropId['Café'], dateFrom })
         .expect(200);
       const farmCount = (kpis.body as KpiBody[]).find(
         (k) => k.key === 'farmCount',
@@ -1573,52 +1067,8 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     });
   });
 
-  // ═════════════════════════════════════════════════════════════════════════
-  // C10 — constancias ancladas al productor
-  // ═════════════════════════════════════════════════════════════════════════
-
-  describe('C10 — toda constancia con sesión o encuesta con productor queda con farmer_id; las no anclables se listan y no se borran', () => {
-    it('backfill de consent_records + informe de verify con la constancia huérfana', async () => {
-      const m4 = loadMigration('Spec94BackfillAnchors');
-      // Símbolo esperado: `verifySpec94(manager)` en src/database/spec94/verify.ts.
-      const verify = loadVerify();
-
-      await withRollback(async (qr) => {
-        const seed = await seedPreH3(qr, true);
-        await m4.up(qr);
-
-        const consent = (id: string) =>
-          seedRow<{
-            farmer_id: string | null;
-            survey_id: string | null;
-          }>(
-            qr,
-            `SELECT farmer_id, survey_id FROM consent_records WHERE consent_record_id = $1`,
-            [id],
-          );
-
-        // Solo sesión → productor de la sesión y primera encuesta de la sesión.
-        expect(await consent(seed.consentBySession)).toEqual({
-          farmer_id: seed.farmerA,
-          survey_id: seed.s1a,
-        });
-        // Solo encuesta → productor de la encuesta.
-        expect((await consent(seed.consentBySurvey)).farmer_id).toBe(
-          seed.farmerA,
-        );
-        // Sesión abandonada → sigue sin productor, pero no se borra.
-        const orphan = await qrq<{ farmer_id: string | null }[]>(
-          qr,
-          `SELECT farmer_id FROM consent_records WHERE consent_record_id = $1`,
-          [seed.consentOrphan],
-        );
-        expect(orphan).toEqual([{ farmer_id: null }]);
-
-        const report = await verify(qr.manager);
-        expect(JSON.stringify(report)).toContain(seed.consentOrphan);
-      });
-    });
-  });
+  // C10 (backfill de constancias y `spec94:verify` sobre datos «pre-H3») se
+  // quitó en el spec 104 (etapa C): necesita `farmers.farm_id` y sesiones.
 
   // ═════════════════════════════════════════════════════════════════════════
   // C11 — borrado en cascada N:M
@@ -1805,21 +1255,18 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
   });
 
   // ═════════════════════════════════════════════════════════════════════════
-  // C13 — transición: extract-farmer / extract-crops sobre el modelo nuevo
+  // C13 — extract-farmer sobre el modelo nuevo
   // ═════════════════════════════════════════════════════════════════════════
 
-  describe('C13 — extract-farmer y extract-crops, llamados como hoy, crean el vínculo principal, anclan la encuesta y nunca quitan cultivos', () => {
-    // En el spec 94 el batch NO extrae: el cliente (web y móvil) sigue
-    // llamando a los endpoints actuales. Este caso fija que esos endpoints
-    // ya escriben el modelo nuevo.
-    it('registro en sesión: farmer_farms principal + espejo, encuesta anclada y crop_id derivado de farm_crop_id', async () => {
+  // Spec 104 (etapa C): `extract-crops` y las sesiones de campaña se
+  // retiraron, y con ellos el espejo `farmers.farm_id`. La extracción (batch y
+  // `extract-farmer`) sigue creando el vínculo principal, anclando la encuesta
+  // y sumando cultivos sin quitar ninguno.
+  describe('C13 — extract-farmer crea el vínculo principal, ancla la encuesta y nunca quita cultivos', () => {
+    it('registro: farmer_farms principal, encuesta anclada y crop_id derivado de farm_crop_id', async () => {
       const doc = newDoc();
       const farmName = `Spec94 Finca C13 ${RUN}`;
-      const { sessionId } = await seedCampaignSession(null);
-      const registration = await createSurvey('reg', {
-        campaignSessionId: sessionId,
-        stepOrder: 1,
-      });
+      const registration = await createSurvey('reg');
       await batchOk('reg', registration, {
         name: 'Spec94 C13 Rosa Mejia Tobon',
         document: doc,
@@ -1830,8 +1277,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
 
       const extracted = await extractFarmer(registration).expect(201);
       const farmerId = farmerIdOf((extracted.body as ExtractFarmerBody).farmer);
-      const crops = await extractCrops(registration);
-      expect([200, 201]).toContain(crops.status);
 
       const links = await farmerLinks(farmerId);
       expect(links).toHaveLength(1);
@@ -1840,11 +1285,10 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
         is_primary: true,
         source: 'extraction',
       });
-      const mirror = await ds.query<{ farm_id: string | null }[]>(
-        `SELECT farm_id FROM farmers WHERE id = $1`,
-        [farmerId],
+      // `farm` de la respuesta es la finca principal (sin espejo en `farmers`).
+      expect((extracted.body as ExtractFarmerBody).farmer.farm?.farmId).toBe(
+        links[0].farm_id,
       );
-      expect(mirror[0].farm_id).toBe(links[0].farm_id);
 
       const anchors = await surveyAnchors(registration);
       expect(anchors.farmer_id).toBe(farmerId);
@@ -1860,13 +1304,9 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
       ]);
     });
 
-    it('extract-crops de encuestas posteriores suma cultivos y, con menos cultivos, no quita ninguno', async () => {
+    it('encuestas posteriores del productor suman cultivos y, con menos cultivos, no quitan ninguno', async () => {
       const doc = newDoc();
-      const { sessionId } = await seedCampaignSession(null);
-      const registration = await createSurvey('reg', {
-        campaignSessionId: sessionId,
-        stepOrder: 1,
-      });
+      const registration = await createSurvey('reg');
       await batchOk('reg', registration, {
         name: 'Spec94 C13b Tomas Arango Gil',
         document: doc,
@@ -1875,27 +1315,18 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
       });
       const extracted = await extractFarmer(registration).expect(201);
       const farmerId = farmerIdOf((extracted.body as ExtractFarmerBody).farmer);
-      expect([200, 201]).toContain((await extractCrops(registration)).status);
       const farmId = (await farmerLinks(farmerId))[0].farm_id;
 
-      const second = await createSurvey('nonReg', {
-        campaignSessionId: sessionId,
-        stepOrder: 2,
-      });
+      const second = await createSurvey('nonReg', { farmerId });
       await batchOk('nonReg', second, { mainCrop: 'Cacao' });
-      expect([200, 201]).toContain((await extractCrops(second)).status);
       expect(await activeCropIds(farmId)).toEqual(
         sortedCropIds(['Café', 'Cacao']),
       );
       expect((await surveyAnchors(second)).crop_id).toBe(cropId['Cacao']);
 
-      // Hoy extract-crops REEMPLAZA: Cacao desaparecería.
-      const third = await createSurvey('nonReg', {
-        campaignSessionId: sessionId,
-        stepOrder: 3,
-      });
+      // Con menos cultivos no se quita ninguno.
+      const third = await createSurvey('nonReg', { farmerId });
       await batchOk('nonReg', third, { mainCrop: 'Café' });
-      expect([200, 201]).toContain((await extractCrops(third)).status);
       expect(await activeCropIds(farmId)).toEqual(
         sortedCropIds(['Café', 'Cacao']),
       );
@@ -1903,10 +1334,7 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     });
 
     it('el cropId de POST /surveys se conserva tras extract-farmer cuando no hay cultivo de finca anclado', async () => {
-      const { sessionId } = await seedCampaignSession(null);
       const registration = await createSurvey('reg', {
-        campaignSessionId: sessionId,
-        stepOrder: 1,
         cropId: cropId['Cacao'],
       });
       await batchOk('reg', registration, {

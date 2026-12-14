@@ -8,7 +8,7 @@ import type { FarmCropOption } from './pick-farm-crop';
 /**
  * Spec 94 — escritura del modelo N:M productor–finca y del anclaje de la
  * encuesta. Todo recibe un `EntityManager` para participar en la transacción
- * del llamador (`extract-farmer`, `extract-crops`, procesado público, panel).
+ * del llamador (extracción, `extract-farmer`, procesado público, panel).
  *
  * SQL directo y no repositorios: son pocas sentencias, el orden importa (el
  * índice único parcial de la principal exige liberar la anterior ANTES de
@@ -33,24 +33,14 @@ export async function getPrimaryFarmId(
 }
 
 /**
- * Finca del productor para la extracción: la principal de `farmer_farms` y, si
- * no hay vínculo (productores creados antes del spec 94 o por SQL directo), el
- * espejo `farmers.farm_id`. No se usa para decidir principal: ver
- * `getPrimaryFarmId`.
+ * Finca del productor para la extracción: la principal de `farmer_farms`.
+ * Spec 104 (etapa C): el espejo `farmers.farm_id` ya no existe.
  */
 export async function resolveFarmerFarmId(
   manager: EntityManager,
   farmerId: string,
 ): Promise<string | null> {
-  const primary = await getPrimaryFarmId(manager, farmerId);
-  if (primary) return primary;
-  // DEBT: el vínculo no se sana cuando la finca solo existe en el espejo
-  // (sin fila en `farmer_farms`); solo ocurre con SQL directo, tras el backfill.
-  const mirror = await manager.query<{ farm_id: string | null }[]>(
-    `SELECT farm_id FROM farmers WHERE id = $1`,
-    [farmerId],
-  );
-  return mirror[0]?.farm_id ?? null;
+  return getPrimaryFarmId(manager, farmerId);
 }
 
 export interface LinkFarmerToFarmParams {
@@ -73,8 +63,8 @@ export interface LinkFarmerToFarmResult {
 }
 
 /**
- * Crea el vínculo productor–finca si no existe (idempotente). Si queda como
- * principal, actualiza el espejo `farmers.farm_id`.
+ * Crea el vínculo productor–finca si no existe (idempotente). Un productor con
+ * fincas siempre tiene exactamente una principal.
  */
 export async function linkFarmerToFarm(
   manager: EntityManager,
@@ -110,18 +100,12 @@ export async function linkFarmerToFarm(
      VALUES ($1, $2, $3, $4, $5)`,
     [farmerId, farmId, role, makePrimary, source],
   );
-  if (makePrimary) {
-    await manager.query(`UPDATE farmers SET farm_id = $2 WHERE id = $1`, [
-      farmerId,
-      farmId,
-    ]);
-  }
   return { created: true, isPrimary: makePrimary };
 }
 
 /**
  * Marca una finca YA vinculada como principal: la anterior pasa a no
- * principal y se actualiza el espejo `farmers.farm_id`.
+ * principal.
  */
 export async function promoteToPrimary(
   manager: EntityManager,
@@ -138,10 +122,6 @@ export async function promoteToPrimary(
       WHERE farmer_id = $1 AND farm_id = $2`,
     [farmerId, farmId],
   );
-  await manager.query(`UPDATE farmers SET farm_id = $2 WHERE id = $1`, [
-    farmerId,
-    farmId,
-  ]);
 }
 
 /** Cultivos ACTIVOS de la finca, con el id que referencian las encuestas. */

@@ -25,8 +25,8 @@ export class LinkFarmerFarmDto {
 
   /**
    * `true` la deja como finca principal y DESPLAZA a la actual (que queda no
-   * principal); se actualiza el espejo `farmers.farm_id`. Si el productor no
-   * tenía finca, el primer vínculo queda principal aunque no se indique.
+   * principal). Si el productor no tenía finca, el primer vínculo queda
+   * principal aunque no se indique.
    */
   @ApiPropertyOptional({ example: false })
   @IsOptional()

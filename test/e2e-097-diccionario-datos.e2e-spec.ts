@@ -14,6 +14,13 @@
  * Criterios cubiertos: C1 a C14 (un `describe` por criterio, prefijo `Cnn`).
  * C15 (móvil), C16 (web) y C17 (MCP) viven en sus repositorios.
  *
+ * Spec 104 (etapa C, DH8-8): los alias del registro (`farm.mainCrop`,
+ * `crop.<x>`) se retiraron. Se quitó el caso de C6 que copiaba una pregunta con
+ * alias y la parte de alias de C2, C11 y C14; C6 ahora comprueba que las claves
+ * viejas se rechazan (`SYSTEM_FIELD_UNKNOWN`). C8 y C12 se conservan: la
+ * lectura de cultivos y la migración de datos del 97 siguen tratando las claves
+ * viejas de los datos históricos.
+ *
  * Cómo fallan hoy: el endpoint nuevo responde 404, la API acepta cualquier
  * `systemField` (201 donde se espera 400/409), las columnas nuevas no existen
  * en SQL y los módulos nuevos se cargan con `require` dinámico (`load`), así
@@ -381,7 +388,7 @@ describe('spec-097 — diccionario de datos (e2e)', () => {
 
   // ── C2 ───────────────────────────────────────────────────────────────────
 
-  describe('C2 — sin all=true no hay legacy; aparecen las claves nuevas y los alias cuelgan de la canónica', () => {
+  describe('C2 — sin all=true no hay legacy; aparecen las claves nuevas y no quedan alias', () => {
     it('filtra legacy y publica documentType, farm.crops y farm.hasCrop.canamo', async () => {
       const catalog = await fetchCatalog();
       const keys = catalog.map((d) => d.key);
@@ -394,12 +401,11 @@ describe('spec-097 — diccionario de datos (e2e)', () => {
         ]),
       );
       expect(keys).not.toContain('farm.mainCrop');
-      expect(catalog.find((d) => d.key === 'farm.crops')?.aliases).toContain(
-        'farm.mainCrop',
-      );
+      // Spec 104 (etapa C): los alias se retiraron.
+      expect(catalog.find((d) => d.key === 'farm.crops')?.aliases).toEqual([]);
       expect(
         catalog.find((d) => d.key === 'farm.hasCrop.canamo')?.aliases,
-      ).toContain('crop.canamo');
+      ).toEqual([]);
     });
 
     it('con all=true aparecen las legacy de rol (farmer.isRespondent)', async () => {
@@ -465,42 +471,22 @@ describe('spec-097 — diccionario de datos (e2e)', () => {
 
   // ── C6 ───────────────────────────────────────────────────────────────────
 
-  describe('C6 — los alias se normalizan a la clave canónica al crear y al copiar', () => {
-    it('farm.mainCrop → farm.crops y crop.canamo → farm.hasCrop.canamo', async () => {
+  // Spec 104 (etapa C, DH8-8): los alias ya no se normalizan; se rechazan.
+  // Se quitó «copiar una pregunta con alias deja la clave canónica».
+  describe('C6 — las claves viejas (alias retirados) responden 400 SYSTEM_FIELD_UNKNOWN', () => {
+    it('farm.mainCrop y crop.canamo se rechazan al crear', async () => {
       const inst = await createInstrument('C6');
       const crops = await postQuestion(
         inst,
         'multiple_choice',
         'farm.mainCrop',
       );
-      expect(crops.status).toBe(201);
-      expect(
-        await systemFieldOfQuestion((crops.body as QuestionBody).questionId),
-      ).toBe('farm.crops');
+      expect(crops.status).toBe(400);
+      expect((crops.body as ErrorBody).code).toBe('SYSTEM_FIELD_UNKNOWN');
 
       const flag = await postQuestion(inst, 'yes_no', 'crop.canamo');
-      expect(flag.status).toBe(201);
-      expect(
-        await systemFieldOfQuestion((flag.body as QuestionBody).questionId),
-      ).toBe('farm.hasCrop.canamo');
-    });
-
-    it('copiar una pregunta con alias (sembrada por SQL) deja la clave canónica en la copia', async () => {
-      const source = await createInstrument('C6 origen');
-      const target = await createInstrument('C6 destino');
-      const sourceQuestionId = await insertQuestion(
-        source,
-        'single_choice',
-        'farm.mainCrop',
-      );
-      const res = await auth(
-        http().post(`/api/sections/${sectionOf[target]}/questions/copy`),
-      ).send({ sourceQuestionId });
-      expect(res.status).toBe(201);
-      const copyId =
-        (res.body as { question?: QuestionBody } & QuestionBody).question
-          ?.questionId ?? (res.body as QuestionBody).questionId;
-      expect(await systemFieldOfQuestion(copyId)).toBe('farm.crops');
+      expect(flag.status).toBe(400);
+      expect((flag.body as ErrorBody).code).toBe('SYSTEM_FIELD_UNKNOWN');
     });
   });
 
@@ -608,13 +594,13 @@ describe('spec-097 — diccionario de datos (e2e)', () => {
 
   // ── C11 ──────────────────────────────────────────────────────────────────
 
-  describe('C11 — el catálogo de metadataId sale del destino, con clave nueva o alias', () => {
-    it('farm.crops y farm.mainCrop → [crop]', () => {
+  // Spec 104 (etapa C): sin alias, solo la clave canónica fija el catálogo.
+  describe('C11 — el catálogo de metadataId sale del destino', () => {
+    it('farm.crops → [crop]', () => {
       const { catalogsForSystemField } = load<MetadataCatalogsModule>(
         'options-question/metadata-catalogs',
       );
       expect(catalogsForSystemField('farm.crops')).toEqual(['crop']);
-      expect(catalogsForSystemField('farm.mainCrop')).toEqual(['crop']);
     });
 
     it('un metadataId de otro catálogo en una opción de farm.crops responde 400', async () => {
@@ -776,15 +762,16 @@ describe('spec-097 — diccionario de datos (e2e)', () => {
 
   // ── C14 ──────────────────────────────────────────────────────────────────
 
-  describe('C14 — los KPI por destino toman todas las preguntas del destino, alias incluidos', () => {
-    it('findQuestionsBySystemField(farm.crops) incluye la canónica, el alias y la archivada', async () => {
+  // Spec 104 (etapa C): sin alias, el destino solo agrupa su clave canónica.
+  describe('C14 — los KPI por destino toman todas las preguntas del destino', () => {
+    it('findQuestionsBySystemField(farm.crops) incluye la canónica y la archivada, no la clave vieja', async () => {
       const inst = await createInstrument('C14');
       const canonical = await insertQuestion(
         inst,
         'multiple_choice',
         'farm.crops',
       );
-      const alias = await insertQuestion(
+      const legacyKey = await insertQuestion(
         inst,
         'single_choice',
         'farm.mainCrop',
@@ -792,16 +779,14 @@ describe('spec-097 — diccionario de datos (e2e)', () => {
       const archived = await insertQuestion(
         inst,
         'single_choice',
-        'farm.mainCrop',
+        'farm.crops',
         true,
       );
 
       const { keysFor } = load<RegistryModule>(
         'questions/system-fields/system-field-registry',
       );
-      expect(keysFor('farm.crops')).toEqual(
-        expect.arrayContaining(['farm.crops', 'farm.mainCrop']),
-      );
+      expect(keysFor('farm.crops')).toEqual(['farm.crops']);
 
       const { DashboardService } = load<{
         DashboardService: abstract new (...args: never[]) => unknown;
@@ -810,7 +795,8 @@ describe('spec-097 — diccionario de datos (e2e)', () => {
       const ids = (await service.findQuestionsBySystemField('farm.crops')).map(
         (q) => q.questionId,
       );
-      expect(ids).toEqual(expect.arrayContaining([canonical, alias, archived]));
+      expect(ids).toEqual(expect.arrayContaining([canonical, archived]));
+      expect(ids).not.toContain(legacyKey);
     });
   });
 });

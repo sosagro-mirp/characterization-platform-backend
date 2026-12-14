@@ -3,11 +3,17 @@
  *
  * Junta las dos formas en que un instrumento declara cultivos y las cruza con
  * el catálogo `types_of_crops`:
- *  - `farm.hasCrop.<clave>` (sí/no; alias `crop.<clave>`): suma el cultivo si
+ *  - `farm.hasCrop.<clave>` (sí/no; antes `crop.<clave>`): suma el cultivo si
  *    la respuesta es afirmativa.
- *  - `farm.crops` (selección; alias `farm.mainCrop`): suma el cultivo al que apunta el
+ *  - `farm.crops` (selección; antes `farm.mainCrop`): suma el cultivo al que apunta el
  *    `metadataId` de la opción elegida; una opción sin `metadataId` (por
  *    ejemplo «Caucho» u «Otro») no crea cultivos y se informa como no mapeada.
+ *
+ * Spec 104 (etapa C, DH8-8): el registro ya no reconoce las claves viejas
+ * (`crop.<clave>`, `farm.mainCrop`) y no se pueden asignar. Esta función las
+ * sigue LEYENDO como sus canónicas porque las usa la migración histórica
+ * `Spec94BackfillAnchors`, que corre sobre datos anteriores a la migración C
+ * del spec 97 (en producción ya no queda ninguna).
  */
 
 import { canonicalKey } from '../questions/system-fields/system-field-registry';
@@ -52,11 +58,15 @@ export function resolveCropsFromResponses<T extends CropCatalogEntry>(
   for (const response of responses) {
     const raw = response.question?.systemField;
     if (!raw) continue;
-    // Un `crop.<x>` fuera del catálogo (p. ej. `crop.Café`, de instrumentos
-    // viejos) no tiene canónica: se lee como el marcador `farm.hasCrop.<x>`.
+    // Claves viejas (ver la cabecera): `crop.<x>` se lee como el marcador
+    // `farm.hasCrop.<x>` y `farm.mainCrop` como `farm.crops`.
     const sf =
       canonicalKey(raw) ??
-      (raw.startsWith('crop.') ? `farm.hasCrop.${raw.slice(5)}` : raw);
+      (raw.startsWith('crop.')
+        ? `farm.hasCrop.${raw.slice(5)}`
+        : raw === 'farm.mainCrop'
+          ? 'farm.crops'
+          : raw);
 
     if (sf.startsWith('farm.hasCrop.')) {
       if (response.booleanValue !== true) continue;

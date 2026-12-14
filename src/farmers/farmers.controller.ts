@@ -136,7 +136,7 @@ export class FarmersController {
     summary: 'Vincular un productor a una finca existente (spec 94)',
     description:
       'Crea el vínculo con un `role` (por defecto `producer`). Con `isPrimary: true` la finca ' +
-      'queda como principal y desplaza a la actual; se actualiza el espejo `farmers.farm_id`. ' +
+      'queda como principal y desplaza a la actual (`farm` en `GET /farmers/:id` es la principal). ' +
       'Si el productor no tenía finca, el primer vínculo queda principal aunque no se indique.',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
@@ -163,8 +163,8 @@ export class FarmersController {
   @ApiOperation({
     summary: 'Cambiar el rol o la finca principal de un vínculo (spec 94)',
     description:
-      '`isPrimary: true` desplaza a la principal actual y actualiza el espejo ' +
-      '`farmers.farm_id`. No hay desvincular (queda fuera del spec 94).',
+      '`isPrimary: true` desplaza a la principal actual (`farm` en `GET /farmers/:id` ' +
+      'es la principal). No hay desvincular (queda fuera del spec 94).',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiParam({ name: 'farmId', format: 'uuid' })

@@ -53,8 +53,8 @@ export function buildSystemFieldMapWithWarnings(responses: Response[]): {
   const multiValues = new Map<string, string[]>();
 
   for (const response of responses) {
-    // Spec 97 — el mapa se indexa por la clave canónica: un alias viejo
-    // (`farm.mainCrop`) y la clave nueva (`farm.crops`) caen en la misma entrada.
+    // Spec 97 — el mapa se indexa por la clave canónica. Spec 104 (etapa C):
+    // ya no hay alias, así que una clave vieja queda tal cual.
     const raw = response.question?.systemField;
     const sf = raw ? (canonicalKey(raw) ?? raw) : raw;
     if (!sf || sf === 'farm.town') continue;

@@ -140,7 +140,7 @@ export class FarmersService {
       town = found;
     }
 
-    // Spec 94 — finca, productor y vínculo principal (con espejo) en una
+    // Spec 94 — finca, productor y vínculo principal en una
     // transacción: no puede quedar un productor con finca y sin vínculo.
     const farmerId = await this.farmersRepository.manager.transaction(
       async (manager) => {
@@ -172,7 +172,6 @@ export class FarmersService {
             familySize: dto.familySize ?? null,
             isMainIncome: dto.isMainIncome ?? null,
             participationInTraining: dto.participationInTraining ?? null,
-            farm,
           }),
         );
         if (farm) {
@@ -198,12 +197,6 @@ export class FarmersService {
         name: true,
         documentId: true,
         phone: true,
-        farm: {
-          farmId: true,
-          name: true,
-          town: { townId: true, name: true },
-          farmCrops: SEARCH_FARM_CROPS_SELECT,
-        },
         farmLinks: {
           farmerFarmId: true,
           role: true,
@@ -436,10 +429,7 @@ export class FarmersService {
    * si su finca es exclusiva o compartida con otro agricultor.
    */
   private async computeDeletionPlan(id: string) {
-    const farmer = await this.farmersRepository.findOne({
-      where: { id },
-      relations: ['farm'],
-    });
+    const farmer = await this.farmersRepository.findOne({ where: { id } });
     if (!farmer) throw new NotFoundException('Farmer not found');
 
     const sessions = await this.sessionsRepository.find({
@@ -465,7 +455,7 @@ export class FarmersService {
       });
 
     // Spec 94 — N:M. Una finca es "compartida" si otro productor tiene un
-    // vínculo con ella (`farmer_farms`, o el espejo `farmers.farm_id`) o si
+    // vínculo con ella (`farmer_farms`) o si
     // hay encuestas de OTRO productor ancladas a ella. Las encuestas de este
     // productor no cuentan: se borran antes que la finca.
     const surveyIds = surveys.map((s) => s.surveyId);
@@ -480,21 +470,12 @@ export class FarmersService {
       `SELECT mine.farm_id AS "farmId", f.name AS name, mine.is_primary AS "isPrimary",
               (EXISTS (SELECT 1 FROM farmer_farms o
                         WHERE o.farm_id = mine.farm_id AND o.farmer_id <> $1)
-               OR EXISTS (SELECT 1 FROM farmers m
-                           WHERE m.farm_id = mine.farm_id AND m.id <> $1)
                OR EXISTS (SELECT 1 FROM surveys s
                            WHERE s.farm_id = mine.farm_id
                              AND NOT (s.survey_id = ANY($2::uuid[])))) AS shared
-         FROM (SELECT ff.farm_id, ff.is_primary, ff.created_at
-                 FROM farmer_farms ff WHERE ff.farmer_id = $1
-               UNION ALL
-               SELECT fr.farm_id, false, fr.created_at
-                 FROM farmers fr
-                WHERE fr.id = $1 AND fr.farm_id IS NOT NULL
-                  AND NOT EXISTS (SELECT 1 FROM farmer_farms x
-                                   WHERE x.farmer_id = $1 AND x.farm_id = fr.farm_id)
-              ) mine
+         FROM farmer_farms mine
          JOIN farms f ON f.farm_id = mine.farm_id
+        WHERE mine.farmer_id = $1
         ORDER BY mine.is_primary DESC, mine.created_at ASC`,
       [id, surveyIds],
     );
@@ -539,9 +520,10 @@ export class FarmersService {
           : {}),
       };
     });
-    // `farm` (contrato histórico) = la principal.
+    // `farm` (contrato histórico) = la principal (`farmRows` la trae primero).
+    const primaryFarmId = farmRows.find((r) => r.isPrimary)?.farmId;
     const farmInfo: FarmerDeletionPreviewDto['farm'] =
-      farms.find((f) => f.farmId === farmer.farm?.farmId) ?? farms[0] ?? null;
+      farms.find((f) => f.farmId === primaryFarmId) ?? farms[0] ?? null;
 
     return {
       farmer,

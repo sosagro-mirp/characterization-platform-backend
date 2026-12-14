@@ -41,7 +41,6 @@ describe('blockedCreatedInstruments', () => {
     name: 'S_REG: Registro del productor',
     responses: 0,
     surveys: 0,
-    campaignSteps: 0,
   };
 
   it('permite quitar un instrumento creado sin uso', () => {
@@ -51,7 +50,7 @@ describe('blockedCreatedInstruments', () => {
   it.each([
     ['respuestas', { responses: 3 }],
     ['encuestas', { surveys: 1 }],
-    ['pasos de campaña', { campaignSteps: 2 }],
+    // Spec 104 (etapa C): ya no se cuentan pasos de campaña.
   ])('bloquea un instrumento creado que ya tiene %s', (_, uso) => {
     const bloqueados = blockedCreatedInstruments([{ ...sinUso, ...uso }]);
     expect(bloqueados).toHaveLength(1);

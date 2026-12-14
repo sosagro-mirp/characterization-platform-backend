@@ -21,10 +21,7 @@ import { Farm } from './entities/farm.entity';
 import { FarmCrop } from './entities/farm-crop.entity';
 
 /** Spec 94 — finca con las formas histórica (`crops`) y aditivas. */
-export type FarmDetail = Omit<
-  Farm,
-  'farmCrops' | 'farmerLinks' | 'farmers' | 'crops'
-> & {
+export type FarmDetail = Omit<Farm, 'farmCrops' | 'farmerLinks' | 'crops'> & {
   /** Cultivos ACTIVOS (contrato histórico). */
   crops: { cropId: string; name: string }[];
   /** Cultivos activos con su id propio (el que referencian las encuestas). */
@@ -198,7 +195,7 @@ export class FarmsService {
   }
 
   private toDetail(farm: Farm, withFarmers = false): FarmDetail {
-    const { farmCrops, farmerLinks, farmers: _mirror, ...rest } = farm;
+    const { farmCrops, farmerLinks, ...rest } = farm;
     const detail: FarmDetail = {
       ...rest,
       crops: toCropSummaries(farmCrops),

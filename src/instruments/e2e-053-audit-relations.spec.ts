@@ -7,10 +7,6 @@ import { Town } from 'src/towns/entities/town.entity';
 import { User } from 'src/users/entities/user.entity';
 import { Question } from 'src/questions/entities/question.entity';
 import { Response } from 'src/responses/entities/response.entity';
-import { CampaignsService } from 'src/campaigns/campaigns.service';
-import { Campaign } from 'src/campaigns/entities/campaign.entity';
-import { CampaignSession } from 'src/campaign-sessions/entities/campaign-session.entity';
-import { TypeOfCrop } from 'src/types-of-crops/entities/type-of-crop.entity';
 
 /**
  * Spec 53 — Visibilidad de la auditoría "creado por / actualizado por".
@@ -39,7 +35,6 @@ import { TypeOfCrop } from 'src/types-of-crops/entities/type-of-crop.entity';
  */
 
 const INSTRUMENT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-const CAMPAIGN_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
 const AUTOR = {
   userId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
@@ -258,82 +253,9 @@ describe('InstrumentsService — exposición de auditoría (spec 53)', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CampaignsService — criterio 5 (gap NO documentado en el backlog)
+// CampaignsService — criterio 5
 // ─────────────────────────────────────────────────────────────────────────────
-
-describe('CampaignsService — exposición de auditoría (spec 53)', () => {
-  let service: CampaignsService;
-  let campaignsRepository: {
-    createQueryBuilder: jest.Mock;
-  };
-  let qb: QueryBuilderMock;
-
-  const campanaConAutor = {
-    campaignId: CAMPAIGN_ID,
-    name: 'TEST Spec53 Campaña',
-    steps: [],
-    createdBy: AUTOR,
-    updatedBy: null,
-  };
-
-  beforeEach(async () => {
-    qb = crearQueryBuilderMock({
-      getOne: jest.fn().mockResolvedValue(campanaConAutor),
-    });
-
-    campaignsRepository = {
-      createQueryBuilder: jest.fn().mockReturnValue(qb),
-    };
-
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        CampaignsService,
-        {
-          provide: getRepositoryToken(Campaign),
-          useValue: campaignsRepository,
-        },
-        { provide: getRepositoryToken(CampaignSession), useValue: {} },
-        { provide: getRepositoryToken(User), useValue: {} },
-        { provide: getRepositoryToken(TypeOfCrop), useValue: {} },
-      ],
-    }).compile();
-
-    service = module.get<CampaignsService>(CampaignsService);
-  });
-
-  it('criterio 5: findOne carga createdBy y updatedBy', async () => {
-    await service.findOne(CAMPAIGN_ID);
-
-    expect(qb.leftJoin).toHaveBeenCalledWith('campaign.createdBy', 'createdBy');
-    expect(qb.leftJoin).toHaveBeenCalledWith('campaign.updatedBy', 'updatedBy');
-  });
-
-  it('criterio 5: findOne conserva las relaciones de pasos y condiciones (no regresión)', async () => {
-    await service.findOne(CAMPAIGN_ID);
-
-    const joins = (qb.leftJoinAndSelect.mock.calls as unknown[][]).map((c) =>
-      String(c[0]),
-    );
-    expect(joins).toEqual(
-      expect.arrayContaining(['campaign.steps', 'steps.instrument']),
-    );
-  });
-
-  it('criterio 5: devuelve el autor con la forma { userId, name, lastName }', async () => {
-    const campana = await service.findOne(CAMPAIGN_ID);
-
-    expect(campana.createdBy).toEqual(AUTOR);
-  });
-
-  it('criterio 5: devuelve null cuando la campaña no tiene autor', async () => {
-    qb.getOne.mockResolvedValue({
-      ...campanaConAutor,
-      createdBy: null,
-      updatedBy: null,
-    });
-
-    const campana = await service.findOne(CAMPAIGN_ID);
-
-    expect(campana.createdBy ?? null).toBeNull();
-  });
-});
+// Spec 104 (etapa C): `CampaignsService` y `/api/campaigns*` se eliminaron (404,
+// C18); las campañas quedan en solo lectura en la base (DH8-1) sin API que
+// exponga su auditoría, así que el bloque del criterio 5 se retiró con el
+// servicio.

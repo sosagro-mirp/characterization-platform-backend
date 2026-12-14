@@ -857,7 +857,6 @@ export class DashboardService {
         actorTypeId: filters.actorTypeId,
       });
     }
-    // Spec 104 (etapa B) — `campaignId` se acepta en el DTO y se ignora.
     if (filters.dateFrom) {
       qb.andWhere('survey.createdAt >= :dateFrom', {
         dateFrom: new Date(filters.dateFrom),

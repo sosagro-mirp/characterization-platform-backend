@@ -3,6 +3,7 @@ import { join } from 'path';
 import { DataSource } from 'typeorm';
 import { Farm } from 'src/farms/entities/farm.entity';
 import { Farmer } from 'src/farmers/entities/farmer.entity';
+import { getPrimaryFarmId } from 'src/farmer-farms/farm-links';
 import { normalizeDocumentId } from 'src/farmers/document-id';
 import {
   FARM_COMPLETABLE_FIELDS,
@@ -102,10 +103,13 @@ export async function captureState(
   const farmerEntity = opts.farmerId
     ? await ds.getRepository(Farmer).findOne({
         where: { id: opts.farmerId },
-        relations: ['farm'],
       })
     : null;
-  const farmId = farmerEntity?.farm?.farmId ?? opts.farmIdHint;
+  // Spec 104 (etapa C): la finca del productor es su principal de `farmer_farms`.
+  const primaryFarmId = farmerEntity
+    ? await getPrimaryFarmId(ds.manager, farmerEntity.id)
+    : null;
+  const farmId = primaryFarmId ?? opts.farmIdHint;
   const farmEntity = farmId
     ? await ds.getRepository(Farm).findOne({
         where: { farmId },
@@ -162,7 +166,7 @@ export async function captureState(
     farmer: farmerEntity
       ? {
           farmerId: farmerEntity.id,
-          farmId: farmerEntity.farm?.farmId ?? null,
+          farmId: primaryFarmId,
           values: pick(farmerEntity, FARMER_COMPLETABLE_FIELDS),
         }
       : null,

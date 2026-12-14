@@ -1,4 +1,3 @@
-import { Farmer } from 'src/farmers/entities/farmer.entity';
 import { Device } from 'src/devices/entities/device.entity';
 import { Town } from 'src/towns/entities/town.entity';
 import { FarmPlot } from 'src/farm-plots/entities/farm-plot.entity';
@@ -137,9 +136,6 @@ export class Farm {
     nullable: true,
   })
   corregimiento: string | null;
-
-  @OneToMany(() => Farmer, (farmer) => farmer.farm)
-  farmers: Farmer[];
 
   @OneToMany(() => FarmPlot, (plot) => plot.farm)
   plots: FarmPlot[];

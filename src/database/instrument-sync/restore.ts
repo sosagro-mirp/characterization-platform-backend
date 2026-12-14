@@ -11,7 +11,6 @@ export interface CreatedInstrumentUsage {
   name: string;
   responses: number;
   surveys: number;
-  campaignSteps: number;
 }
 
 /**
@@ -30,7 +29,10 @@ export interface CreatedInstrumentUsage {
  * `buildPlan` nunca borra instrumentos, así que antes quedaban vivos tras la
  * restauración. Como borrar un instrumento arrastra en cascada sus preguntas
  * y respuestas, se comprueba **antes de escribir nada** que ninguno tenga
- * respuestas, encuestas ni pasos de campaña; si alguno los tiene, se detiene.
+ * respuestas ni encuestas; si alguno los tiene, se detiene. Spec 104 (etapa
+ * C): ya no se cuentan pasos de campaña — no se pueden crear y un instrumento
+ * recién creado nunca los tiene (la FK RESTRICT de `campaign_steps` sigue
+ * protegiendo los históricos).
  */
 export async function restoreFromBackup(
   ds: DataSource,
@@ -91,11 +93,11 @@ export function blockedCreatedInstruments(
   usages: CreatedInstrumentUsage[],
 ): string[] {
   return usages
-    .filter((u) => u.responses > 0 || u.surveys > 0 || u.campaignSteps > 0)
+    .filter((u) => u.responses > 0 || u.surveys > 0)
     .map(
       (u) =>
         `«${u.name}» (${u.instrumentId}): ${u.responses} respuesta(s), ` +
-        `${u.surveys} encuesta(s), ${u.campaignSteps} paso(s) de campaña`,
+        `${u.surveys} encuesta(s)`,
     );
 }
 
@@ -110,7 +112,6 @@ async function loadCreatedInstrumentUsage(
       name: string;
       responses: number;
       surveys: number;
-      steps: number;
     }[]
   >(
     `SELECT i.instrument_id, i.name,
@@ -119,9 +120,7 @@ async function loadCreatedInstrumentUsage(
           JOIN sections s ON s.section_id = q.section_id
          WHERE s.instrument_id = i.instrument_id)::int AS responses,
        (SELECT COUNT(*) FROM surveys_instruments si
-         WHERE si.instrument_id = i.instrument_id)::int AS surveys,
-       (SELECT COUNT(*) FROM campaign_steps cs
-         WHERE cs.instrument_id = i.instrument_id)::int AS steps
+         WHERE si.instrument_id = i.instrument_id)::int AS surveys
      FROM instruments i WHERE i.instrument_id = ANY($1::uuid[])`,
     [ids],
   );
@@ -130,6 +129,5 @@ async function loadCreatedInstrumentUsage(
     name: r.name,
     responses: Number(r.responses),
     surveys: Number(r.surveys),
-    campaignSteps: Number(r.steps),
   }));
 }

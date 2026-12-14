@@ -8,6 +8,7 @@ import { ConsentDocument } from './entities/consent-document.entity';
 import { ConsentRecord } from './entities/consent-record.entity';
 import { ConsentDocumentsService } from './consent-documents.service';
 import { ConsentRecordsService } from './consent-records.service';
+import { Farmer } from '../farmers/entities/farmer.entity';
 
 /**
  * Spec 78 — Consentimiento informado y autorización de tratamiento de datos.
@@ -123,6 +124,12 @@ describe('Consentimiento informado (spec 78)', () => {
           provide: getRepositoryToken(ConsentRecord),
           useValue: recordsRepository,
         },
+        // Spec 104 (etapa C): el ancla `sessionId` se retiró; los registros de
+        // abajo se anclan al productor, que el servicio comprueba que exista.
+        {
+          provide: getRepositoryToken(Farmer),
+          useValue: { findOne: jest.fn().mockResolvedValue({ id: FARMER_ID }) },
+        },
       ],
     }).compile();
 
@@ -214,7 +221,7 @@ describe('Consentimiento informado (spec 78)', () => {
       await expect(
         recordsService.create(
           {
-            sessionId: SESSION_ID,
+            farmerId: FARMER_ID,
             acceptedDataProcessing: false,
             acceptedPhoto: true,
             acceptedAudio: true,
@@ -233,7 +240,7 @@ describe('Consentimiento informado (spec 78)', () => {
 
       await recordsService.create(
         {
-          sessionId: SESSION_ID,
+          farmerId: FARMER_ID,
           acceptedDataProcessing: true,
           acceptedPhoto: true,
           acceptedAudio: false,
@@ -254,7 +261,7 @@ describe('Consentimiento informado (spec 78)', () => {
     });
 
     // Criterio 9
-    it('es idempotente por (sessionId, consentDocumentId): un reintento no duplica', async () => {
+    it('es idempotente por (ancla, consentDocumentId): un reintento no duplica', async () => {
       documentsRepository.findOne.mockResolvedValue(publishedDoc());
       recordsRepository.findOne.mockResolvedValue({
         consentRecordId: RECORD_ID,
@@ -264,7 +271,7 @@ describe('Consentimiento informado (spec 78)', () => {
 
       const result = await recordsService.create(
         {
-          sessionId: SESSION_ID,
+          farmerId: FARMER_ID,
           acceptedDataProcessing: true,
           acceptedAt: new Date().toISOString(),
         },
@@ -296,7 +303,7 @@ describe('Consentimiento informado (spec 78)', () => {
 
       const result = await recordsService.create(
         {
-          sessionId: SESSION_ID,
+          farmerId: FARMER_ID,
           acceptedDataProcessing: true,
           acceptedAt: new Date().toISOString(),
         },
@@ -315,7 +322,7 @@ describe('Consentimiento informado (spec 78)', () => {
 
       await recordsService.create(
         {
-          sessionId: SESSION_ID,
+          farmerId: FARMER_ID,
           acceptedDataProcessing: true,
           acceptedAt,
         },
