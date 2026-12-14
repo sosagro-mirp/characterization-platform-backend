@@ -1018,10 +1018,13 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
       // (400). Las encuestas se anclan al productor y el dashboard se acota por
       // el cultivo y por `dateFrom` = hora de la base al empezar este caso (los
       // KPI descartan `instrumentId`).
-      const [{ since }] = await ds.query<{ since: Date }[]>(
-        `SELECT now() AS since`,
+      // `surveys.created_at` es `timestamp` sin zona (hora UTC de la base) y el
+      // filtro compara con la hora local del proceso: se pasa la hora UTC de
+      // la base SIN desfase para que las dos coincidan aunque el proceso de
+      // pruebas no corra en UTC.
+      const [{ dateFrom }] = await ds.query<{ dateFrom: string }[]>(
+        `SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS') AS "dateFrom"`,
       );
-      const dateFrom = new Date(since).toISOString();
       const anchorWithCafe = async () => {
         const s = await createSurvey('nonReg', { farmerId: seeded.farmerId });
         await batchOk('nonReg', s, { mainCrop: 'Café' });
