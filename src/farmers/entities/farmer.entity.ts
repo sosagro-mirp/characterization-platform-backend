@@ -88,19 +88,12 @@ export class Farmer {
   participationInTraining: boolean | null;
 
   /**
-   * @deprecated Spec 94 — ESPEJO de la finca principal (`farmer_farms` con
-   * `is_primary`). El código nuevo lee `farmLinks` / `farms`; este campo se
-   * mantiene (escritura espejo) para el móvil 1.0.0 y se retira en H8.
+   * Spec 104 (etapa C, DH8-7) — NO es columna: la finca principal del productor
+   * (`farmer_farms` con `is_primary`), calculada desde `farmLinks` al responder
+   * (`toFarmerView`). La columna espejo `farmers.farm_id` se retiró; el campo
+   * `farm` se conserva en el contrato de la API.
    */
-  @ManyToOne(() => Farm, (farm) => farm.farmers, {
-    nullable: true,
-    onDelete: 'SET NULL', // Si la granja se elimina, el campo farm_id se establece en NULL
-  })
-  @JoinColumn({
-    name: 'farm_id',
-    referencedColumnName: 'farmId',
-  })
-  farm?: Farm;
+  farm?: Farm | null;
 
   /** Spec 94 — vínculos con todas sus fincas (rol y principal). */
   @OneToMany(() => FarmerFarm, (link) => link.farmer)

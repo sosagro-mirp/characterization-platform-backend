@@ -12,7 +12,11 @@ import { ConsentRecordsService } from '../consents/consent-records.service';
 interface FindCallArgs {
   relations: string[];
   select: {
-    farm: { farmCrops: { crop: { cropId: boolean; name: boolean } } };
+    // Spec 104 (etapa C): sin `farm` (era la relación `farmers.farm_id`).
+    farm?: unknown;
+    farmLinks: {
+      farm: { farmCrops: { crop: { cropId: boolean; name: boolean } } };
+    };
   };
 }
 
@@ -94,16 +98,19 @@ describe('FarmersService', () => {
   // Spec 94 — `Farm.crops` ya no es una relación: se DERIVA de los cultivos de
   // finca activos (`farmCrops`). Los casos de abajo conservan lo que verificaban
   // (cultivos de la finca en `search`, sin romper si no hay) sobre el modelo nuevo.
+  // Spec 104 (etapa C, DH8-7): `farmers.farm_id` se retiró; `farm` es la finca
+  // principal de los vínculos (`farmLinks` con `isPrimary`).
   describe('search', () => {
-    it('carga los cultivos de finca (farm.farmCrops) y los vínculos en relations y select', async () => {
+    it('carga los cultivos de finca (farmLinks.farm.farmCrops) en relations y select', async () => {
       farmersRepository.find.mockResolvedValue([]);
 
       await service.search('santiago');
 
       const callArgs = farmersRepository.find.mock.calls[0][0];
-      expect(callArgs.relations).toContain('farm.farmCrops');
+      expect(callArgs.relations).not.toContain('farm');
       expect(callArgs.relations).toContain('farmLinks.farm.farmCrops');
-      expect(callArgs.select.farm.farmCrops.crop).toEqual({
+      expect(callArgs.select.farm).toBeUndefined();
+      expect(callArgs.select.farmLinks.farm.farmCrops.crop).toEqual({
         cropId: true,
         name: true,
       });
@@ -121,26 +128,32 @@ describe('FarmersService', () => {
           name: 'Santiago',
           documentId: '123',
           phone: null,
-          farm: {
-            farmId: 'farm-1',
-            name: 'Finca El Cafetal',
-            town: { townId: 'town-1', name: 'Medellín' },
-            farmCrops: [
-              {
-                farmCropId: 'fc-1',
-                cropId: 'crop-1',
-                archivedAt: null,
-                crop: { cropId: 'crop-1', name: 'Café' },
+          farmLinks: [
+            {
+              role: 'producer',
+              isPrimary: true,
+              createdAt: new Date('2026-01-01'),
+              farm: {
+                farmId: 'farm-1',
+                name: 'Finca El Cafetal',
+                town: { townId: 'town-1', name: 'Medellín' },
+                farmCrops: [
+                  {
+                    farmCropId: 'fc-1',
+                    cropId: 'crop-1',
+                    archivedAt: null,
+                    crop: { cropId: 'crop-1', name: 'Café' },
+                  },
+                  {
+                    farmCropId: 'fc-2',
+                    cropId: 'crop-2',
+                    archivedAt: new Date('2026-01-01'),
+                    crop: { cropId: 'crop-2', name: 'Cacao' },
+                  },
+                ],
               },
-              {
-                farmCropId: 'fc-2',
-                cropId: 'crop-2',
-                archivedAt: new Date('2026-01-01'),
-                crop: { cropId: 'crop-2', name: 'Cacao' },
-              },
-            ],
-          },
-          farmLinks: [],
+            },
+          ],
         },
       ]);
 
@@ -159,12 +172,19 @@ describe('FarmersService', () => {
           name: 'Old Farmer',
           documentId: '456',
           phone: null,
-          farm: {
-            farmId: 'farm-2',
-            name: 'Finca Sin Cultivo',
-            town: null,
-            farmCrops: [],
-          },
+          farmLinks: [
+            {
+              role: 'producer',
+              isPrimary: true,
+              createdAt: new Date('2026-01-01'),
+              farm: {
+                farmId: 'farm-2',
+                name: 'Finca Sin Cultivo',
+                town: null,
+                farmCrops: [],
+              },
+            },
+          ],
         },
       ]);
 

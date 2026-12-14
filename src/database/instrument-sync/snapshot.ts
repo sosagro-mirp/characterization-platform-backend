@@ -3,7 +3,6 @@ import { InstrumentManifest } from './types';
 import { buildPlan } from './plan';
 import { applyPlan } from './apply';
 import { exportManifest } from './export';
-import { CampaignSnapshotCampaign, insertCampaigns } from './campaigns';
 import {
   assertCriterionLinksResolvable,
   clearCriterionLinks,
@@ -85,12 +84,6 @@ export async function snapshot(
   ds: DataSource,
   manifest: InstrumentManifest,
   guard: SnapshotGuard,
-  /**
-   * Campañas del origen (`exportCampaigns`). `snapshot()` borra las del
-   * destino siempre; si no se pasan, el destino queda sin ninguna campaña —
-   * útil solo si se van a crear a mano. Ver `campaigns.ts`.
-   */
-  campaigns: CampaignSnapshotCampaign[] = [],
 ): Promise<void> {
   if (guard.isProduction) {
     throw new Error(
@@ -103,15 +96,13 @@ export async function snapshot(
   // Todo en una sola transacción: los vínculos de los criterios y las fuentes
   // de gráficos solo viven en memoria entre el borrado y la restauración, así
   // que cualquier fallo debe deshacer también el borrado.
-  await ds.transaction((manager) =>
-    replaceContent(manager, manifest, campaigns),
-  );
+  // Spec 104 (etapa C): las campañas del destino se vacían y ya no se copian.
+  await ds.transaction((manager) => replaceContent(manager, manifest));
 }
 
 async function replaceContent(
   manager: EntityManager,
   manifest: InstrumentManifest,
-  campaigns: CampaignSnapshotCampaign[],
 ): Promise<void> {
   const savedCriterionLinks = await lockAndSaveCriterionLinks(manager);
   assertCriterionLinksResolvable(savedCriterionLinks, manifest);
@@ -140,12 +131,6 @@ async function replaceContent(
     console.log(
       `Criterios de selección: ${savedCriterionLinks.length} vínculos con preguntas restaurados.`,
     );
-  }
-
-  // Las campañas van después de los instrumentos: `campaign_steps.instrument_id`
-  // es RESTRICT y `step_conditions.condition_question_id` apunta a `questions`.
-  if (campaigns.length > 0) {
-    await insertCampaigns(manager, campaigns);
   }
 
   // Spec 108 — restaurar las fuentes de gráficos (por UUID o por huella).

@@ -119,7 +119,7 @@ export async function seedInstrumentoS2CultivosIdentificacionDeCadenas(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.cacao',
+      systemField: 'farm.hasCrop.cacao',
     });
 
     await saveQuestion(manager, {
@@ -129,7 +129,7 @@ export async function seedInstrumentoS2CultivosIdentificacionDeCadenas(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.cafe',
+      systemField: 'farm.hasCrop.cafe',
     });
 
     await saveQuestion(manager, {
@@ -139,7 +139,7 @@ export async function seedInstrumentoS2CultivosIdentificacionDeCadenas(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.cannabis',
+      systemField: 'farm.hasCrop.cannabis',
     });
 
     await saveQuestion(manager, {
@@ -149,7 +149,7 @@ export async function seedInstrumentoS2CultivosIdentificacionDeCadenas(
       isSelectionCriteria: true,
       order: o++,
       section: sec1,
-      systemField: 'crop.canamo',
+      systemField: 'farm.hasCrop.canamo',
     });
 
     const q_bb845c10_5def_41be_aac1_46d7dabcfb05 = await saveQuestion(manager, {

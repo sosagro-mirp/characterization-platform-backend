@@ -45,10 +45,6 @@ export interface FarmFarmerView {
 
 /** Relaciones que hay que cargar para serializar un productor. */
 export const FARMER_VIEW_RELATIONS = [
-  'farm',
-  'farm.town',
-  'farm.farmCrops',
-  'farm.farmCrops.crop',
   'farmLinks',
   'farmLinks.farm',
   'farmLinks.farm.town',
@@ -136,15 +132,52 @@ export function toFarmerFarmViews(
 }
 
 /**
+ * Finca principal del productor (`farmer_farms` con `is_primary`), o `null`.
+ * Spec 104 (etapa C, DH8-7): reemplaza a la columna espejo `farmers.farm_id`.
+ */
+export function primaryFarmOf(
+  links: FarmerFarm[] | undefined | null,
+): Farm | null {
+  return (
+    (links ?? []).find((link) => link.isPrimary && link.farm)?.farm ?? null
+  );
+}
+
+/**
+ * Relaciones mínimas para conocer la finca principal (con su municipio) de un
+ * productor: ver `attachPrimaryFarm`.
+ */
+export const FARMER_PRIMARY_FARM_RELATIONS = [
+  'farmLinks',
+  'farmLinks.farm',
+  'farmLinks.farm.town',
+] as const;
+
+/**
+ * Deja en `farm` la finca principal tal como sale de la base (sin derivar
+ * `crops`), para la lógica interna que antes leía la relación `farmers.farm_id`.
+ * Muta y devuelve el mismo objeto; no toca `farmLinks`.
+ */
+export function attachPrimaryFarm<T extends Farmer>(farmer: T): T {
+  farmer.farm = primaryFarmOf(farmer.farmLinks);
+  return farmer;
+}
+
+/**
  * Productor listo para responder: `farm` (la principal, con `crops` derivado)
- * y `farms[]`. Muta y devuelve el mismo objeto.
+ * y `farms[]`. Muta y devuelve el mismo objeto. Requiere `farmLinks` cargado
+ * con `FARMER_VIEW_RELATIONS`.
  */
 export function toFarmerView<T extends Farmer>(
   farmer: T,
   options: { includeVereda?: boolean } = {},
 ): T {
   farmer.farms = toFarmerFarmViews(farmer.farmLinks, options);
-  withDerivedCrops(farmer.farm);
+  // `farms[]` ya copió lo que necesita: la principal puede mutarse sin riesgo.
+  // Sin `farmLinks` cargado no se sabe cuál es la principal: no se toca.
+  if (farmer.farmLinks) {
+    farmer.farm = withDerivedCrops(primaryFarmOf(farmer.farmLinks));
+  }
   delete (farmer as Partial<Farmer>).farmLinks;
   return farmer;
 }

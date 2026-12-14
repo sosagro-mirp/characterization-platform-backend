@@ -1,4 +1,3 @@
-import { legacyCampaignUsageEntry } from '../campaigns/legacy-campaign-usage.interceptor';
 import { resolveDocumentType } from '../farmers/document-type';
 import {
   BadRequestException,
@@ -11,7 +10,6 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ActorType } from 'src/actor-types/entities/actor-type.entity';
-import { CampaignSession } from 'src/campaign-sessions/entities/campaign-session.entity';
 import { Department } from 'src/departments/entities/department.entity';
 import { Farm } from 'src/farms/entities/farm.entity';
 import { Farmer } from 'src/farmers/entities/farmer.entity';
@@ -36,10 +34,8 @@ import { CreateSurveyDto } from './dto/create-survey.dto';
 import { ExtractFarmerDto } from './dto/extract-farmer.dto';
 import { ListMySurveysQueryDto } from './dto/list-my-surveys-query.dto';
 import { MySurveysPageDto } from './dto/my-surveys-page.dto';
-import { OverwriteSurveyDto } from './dto/overwrite-survey.dto';
 import { PollsterSurveyResponseRowDto } from './dto/pollster-survey-response.dto';
 import { ProcessPublicSubmissionDto } from './dto/process-public-submission.dto';
-import { SkipStepDto } from './dto/skip-step.dto';
 import { Survey } from './entities/survey.entity';
 import {
   buildPublicSubmissionPlan,
@@ -57,6 +53,8 @@ import {
 } from './system-field-map';
 import { anchorSurvey, listActiveFarmCrops } from 'src/farmer-farms/farm-links';
 import {
+  attachPrimaryFarm,
+  FARMER_PRIMARY_FARM_RELATIONS,
   FARMER_VIEW_RELATIONS,
   toFarmerView,
 } from 'src/farmer-farms/farm-views';
@@ -127,8 +125,6 @@ export class SurveysService {
     private readonly townsRepository: Repository<Town>,
     @InjectRepository(TypeOfCrop)
     private readonly typesOfCropsRepository: Repository<TypeOfCrop>,
-    @InjectRepository(CampaignSession)
-    private readonly campaignSessionsRepository: Repository<CampaignSession>,
     @InjectRepository(Response)
     private readonly responsesRepository: Repository<Response>,
     @InjectRepository(FarmerDocumentCollision)
@@ -232,27 +228,9 @@ export class SurveysService {
       }
     }
 
-    let campaignSession: CampaignSession | null = null;
-    if (createSurveyDto.campaignSessionId) {
-      campaignSession = await this.campaignSessionsRepository.findOne({
-        where: { sessionId: createSurveyDto.campaignSessionId },
-        relations: ['farmer', 'campaign'],
-      });
-      if (!campaignSession) {
-        throw new NotFoundException('CampaignSession not found');
-      }
-      // Spec 104 — telemetría: captura heredada que aún llega por campaña.
-      this.logger.log(
-        legacyCampaignUsageEntry({
-          method: 'POST',
-          route: '/api/surveys',
-          userId,
-        }),
-      );
-    }
-
     // Spec 95 — el productor se hereda del alias provisional (si ya se resolvió)
-    // o de la sesión de campaña, cuando el cliente no lo indica.
+    // cuando el cliente no lo indica. Spec 104 (etapa C): ya no hay sesión de
+    // campaña: el DTO ya no acepta la sesión (400).
     if (!farmer && createSurveyDto.clientFarmerId) {
       const [alias] = await this.surveysRepository.manager.query<
         { farmer_id: string }[]
@@ -265,9 +243,6 @@ export class SurveysService {
           where: { id: alias.farmer_id },
         });
       }
-    }
-    if (!farmer && campaignSession?.farmer) {
-      farmer = campaignSession.farmer;
     }
 
     const anchors = await this.resolveCreateAnchors(
@@ -286,8 +261,6 @@ export class SurveysService {
       town: town ?? undefined,
       vereda: createSurveyDto.vereda,
       crop: crop ?? undefined,
-      campaignSession: campaignSession ?? undefined,
-      legacyCampaignName: campaignSession?.campaign?.name ?? null,
       stepOrder: createSurveyDto.stepOrder,
       clientSurveyId: createSurveyDto.clientSurveyId,
       clientFarmerId: createSurveyDto.clientFarmerId,
@@ -363,8 +336,7 @@ export class SurveysService {
       if (!farm) throw new NotFoundException('Farm not found');
       if (farmer) {
         const [linked] = await manager.query<{ ok: number }[]>(
-          `SELECT 1 AS ok FROM farmer_farms WHERE farmer_id = $1 AND farm_id = $2
-           UNION ALL SELECT 1 FROM farmers WHERE id = $1 AND farm_id = $2 LIMIT 1`,
+          `SELECT 1 AS ok FROM farmer_farms WHERE farmer_id = $1 AND farm_id = $2 LIMIT 1`,
           [farmer.id, farmId],
         );
         if (!linked) {
@@ -695,240 +667,6 @@ export class SurveysService {
     });
   }
 
-  async checkDuplicate(
-    farmerId: string,
-    instrumentId: string,
-    campaignId: string,
-  ): Promise<{ hasDuplicate: boolean; surveyId?: string }> {
-    const row = await this.surveysRepository
-      .createQueryBuilder('survey')
-      .innerJoin('survey.campaignSession', 'session')
-      .innerJoin('session.campaign', 'campaign')
-      .innerJoin('survey.instruments', 'instrument')
-      .leftJoin('survey.farmer', 'surveyFarmer')
-      .leftJoin('session.farmer', 'sessionFarmer')
-      .leftJoin('survey.responses', 'response')
-      .where('campaign.campaignId = :campaignId', { campaignId })
-      .andWhere('instrument.instrumentId = :instrumentId', { instrumentId })
-      .andWhere(
-        '(surveyFarmer.id = :farmerId OR sessionFarmer.id = :farmerId)',
-        { farmerId },
-      )
-      .andWhere('response.responseId IS NOT NULL')
-      .orderBy('survey.createdAt', 'DESC')
-      .select('survey.surveyId', 'surveyId')
-      .limit(1)
-      .getRawOne<{ surveyId: string } | undefined>();
-
-    if (!row) return { hasDuplicate: false };
-    return { hasDuplicate: true, surveyId: row.surveyId };
-  }
-
-  // Spec 70, Fase 4 — solo descarta el duplicado; ya no crea la encuesta de
-  // reemplazo. Crearla aquí, vacía, era uno de los vectores que dejaban
-  // encuestas huérfanas cuando el encuestador abandonaba tras sobrescribir.
-  // El cliente inicia el reemplazo con `beginSurvey()` (mobile), igual que
-  // cualquier otro inicio de instrumento — el registro real solo se crea al
-  // sincronizar, cuando exista al menos una respuesta.
-  async overwriteSurvey(
-    dto: OverwriteSurveyDto,
-  ): Promise<{ discardedSurveyId: string }> {
-    const survey = await this.surveysRepository.findOne({
-      where: { surveyId: dto.surveyId },
-      relations: ['instruments', 'campaignSession', 'campaignSession.campaign'],
-    });
-    if (!survey) throw new NotFoundException('Survey not found');
-
-    const targetSession = await this.campaignSessionsRepository.findOne({
-      where: { sessionId: dto.sessionId },
-      relations: ['campaign'],
-    });
-    if (!targetSession)
-      throw new NotFoundException('CampaignSession not found');
-
-    if (
-      survey.campaignSession?.campaign?.campaignId !==
-      targetSession.campaign?.campaignId
-    ) {
-      throw new BadRequestException(
-        'Survey does not belong to the same campaign as the session',
-      );
-    }
-
-    // Claves de multimedia en R2: se recolectan antes de borrar las filas y el
-    // borrado real ocurre después (spec 85, D4).
-    const mediaKeys = await this.mediaCleanup.collectBySurveys(
-      this.surveysRepository.manager,
-      [dto.surveyId],
-    );
-
-    // Clear pivot table rows before removing to avoid FK constraint violations
-    survey.instruments = [];
-    await this.surveysRepository.save(survey);
-    await this.surveysRepository.remove(survey);
-
-    await this.mediaCleanup.deleteAfterCommit(mediaKeys);
-
-    return { discardedSurveyId: dto.surveyId };
-  }
-
-  // Spec 70, Fase 6 — auditoría de solo lectura de las encuestas huérfanas
-  // vacías que dejaron los vectores 1-3 antes de la Fase 1-4 de este spec.
-  // El discriminador que hace segura esta lista (y el borrado que la usa) es
-  // la existencia de una encuesta HERMANA en la misma sesión y el mismo
-  // stepOrder que SÍ tiene respuestas: un marcador de paso saltado
-  // (`skipStep()`) es siempre la única encuesta de su paso, así que nunca
-  // tiene hermana y nunca puede aparecer aquí.
-  async findOrphanSurveys(): Promise<
-    Array<{
-      surveyId: string;
-      createdAt: Date;
-      stepOrder: number;
-      siblingSurveyId: string;
-    }>
-  > {
-    return this.surveysRepository
-      .createQueryBuilder('survey')
-      .leftJoin('survey.responses', 'response')
-      .innerJoin(
-        Survey,
-        'sibling',
-        'sibling.campaignSession = survey.campaignSession ' +
-          'AND sibling.stepOrder = survey.stepOrder ' +
-          'AND sibling.surveyId != survey.surveyId',
-      )
-      .innerJoin('sibling.responses', 'siblingResponse')
-      .where('survey.campaignSession IS NOT NULL')
-      .andWhere('survey.stepOrder IS NOT NULL')
-      .andWhere('response.responseId IS NULL')
-      .distinctOn(['survey.surveyId'])
-      .orderBy('survey.surveyId', 'ASC')
-      .addOrderBy('sibling.createdAt', 'ASC')
-      .select('survey.surveyId', 'surveyId')
-      .addSelect('survey.createdAt', 'createdAt')
-      .addSelect('survey.stepOrder', 'stepOrder')
-      .addSelect('sibling.surveyId', 'siblingSurveyId')
-      .getRawMany();
-  }
-
-  // Borrado acotado: solo acepta encuestas que aparecerían en
-  // `findOrphanSurveys()` — sin respuestas propias y con una hermana con
-  // respuestas en la misma sesión/paso. Nunca borra en cascada nada con
-  // datos de campo, y nunca acepta un marcador de paso saltado (siempre es
-  // la única encuesta de su paso, así que nunca tiene la hermana requerida).
-  async deleteOrphanSurvey(
-    surveyId: string,
-  ): Promise<{ deletedSurveyId: string }> {
-    const survey = await this.surveysRepository.findOne({
-      where: { surveyId },
-      relations: ['instruments', 'campaignSession', 'responses'],
-    });
-    if (!survey) throw new NotFoundException('Survey not found');
-
-    if (survey.responses && survey.responses.length > 0) {
-      throw new ConflictException('Cannot delete a survey that has responses');
-    }
-
-    if (!survey.campaignSession || survey.stepOrder == null) {
-      throw new ConflictException(
-        'Survey is not an auditable orphan candidate (missing session or stepOrder)',
-      );
-    }
-
-    const siblingWithResponses = await this.surveysRepository
-      .createQueryBuilder('sibling')
-      .innerJoin('sibling.responses', 'response')
-      .where('sibling.campaignSession = :sessionId', {
-        sessionId: survey.campaignSession.sessionId,
-      })
-      .andWhere('sibling.stepOrder = :stepOrder', {
-        stepOrder: survey.stepOrder,
-      })
-      .andWhere('sibling.surveyId != :surveyId', { surveyId })
-      .getOne();
-
-    if (!siblingWithResponses) {
-      throw new ConflictException(
-        'Survey has no sibling with responses in the same session/step — not a provable orphan',
-      );
-    }
-
-    const mediaKeys = await this.mediaCleanup.collectBySurveys(
-      this.surveysRepository.manager,
-      [surveyId],
-    );
-
-    // Clear pivot table rows before removing to avoid FK constraint violations
-    survey.instruments = [];
-    await this.surveysRepository.save(survey);
-    await this.surveysRepository.remove(survey);
-
-    await this.mediaCleanup.deleteAfterCommit(mediaKeys);
-
-    return { deletedSurveyId: surveyId };
-  }
-
-  async skipStep(dto: SkipStepDto): Promise<{ surveyId: string }> {
-    const session = await this.campaignSessionsRepository.findOne({
-      where: { sessionId: dto.sessionId },
-    });
-    if (!session) throw new NotFoundException('CampaignSession not found');
-
-    const instrument = await this.instrumentsRepository.findOne({
-      where: { instrumentId: dto.instrumentId },
-    });
-    if (!instrument) throw new NotFoundException('Instrument not found');
-
-    // Spec 70, Fase 10 — idempotencia: sin esto, un doble salto (o un salto
-    // offline sobre un paso que otro dispositivo ya completó mientras tanto)
-    // crea una segunda fila para el mismo (sesión, stepOrder). Esa segunda
-    // fila, sin respuestas, tendría un hermano CON respuestas en su mismo
-    // paso — exactamente el discriminador que GET /api/surveys/orphans usa
-    // para detectar huérfanas — y aparecería ahí como falso positivo. Si ya
-    // existe cualquier encuesta para este paso (marcador previo o una
-    // completada de verdad), se devuelve esa en vez de crear otra: el paso ya
-    // está resuelto, saltado u online, y no hace falta un segundo registro.
-    const existing = await this.surveysRepository.findOne({
-      where: {
-        campaignSession: { sessionId: dto.sessionId },
-        stepOrder: dto.stepOrder,
-      },
-    });
-    if (existing) {
-      return { surveyId: existing.surveyId };
-    }
-
-    // Create an empty survey as a skip marker — getNextStep treats any survey
-    // with a stepOrder as "completed" regardless of whether it has responses.
-    const survey = this.surveysRepository.create({
-      campaignSession: session,
-      instruments: [instrument],
-      stepOrder: dto.stepOrder,
-    });
-
-    try {
-      const saved = await this.surveysRepository.save(survey);
-      return { surveyId: saved.surveyId };
-    } catch (err) {
-      // Misma carrera que en create() (Fase 9): dos llamadas concurrentes a
-      // skip-step para el mismo paso pueden pasar juntas la comprobación de
-      // arriba. Sin índice único que lo garantice a nivel de base de datos
-      // (deliberado — ver D8 en el spec: un paso admite legítimamente más de
-      // una encuesta durante el flujo de duplicados/sobrescritura), la
-      // defensa aquí es de mejor esfuerzo: releer y devolver lo que exista.
-      const raced = await this.surveysRepository.findOne({
-        where: {
-          campaignSession: { sessionId: dto.sessionId },
-          stepOrder: dto.stepOrder,
-        },
-      });
-      if (raced) {
-        return { surveyId: raced.surveyId };
-      }
-      throw err;
-    }
-  }
-
   // Spec 92, Fase 1 — GET /api/surveys/mine. Ver D7 (paginación) y el punto 1
   // de "Alcance" del spec para el detalle de cada filtro/campo.
   async findMine(
@@ -1160,37 +898,6 @@ export class SurveysService {
     };
   }
 
-  /**
-   * Spec 95 — alias de `extract-crops`: devuelve los cultivos que resuelve la
-   * encuesta (nunca un `[]` sintético) y se asegura de que la extracción
-   * unificada haya corrido. La suma de cultivos a la finca, el ancla y la
-   * escritura de `campaign_sessions_crops` viven en `FarmerExtractionService`.
-   */
-  async extractCrops(surveyId: string): Promise<{ crops: TypeOfCrop[] }> {
-    return this.surveysRepository.manager.transaction(async (manager) => {
-      try {
-        const result = await this.extraction.extract(manager, surveyId, {
-          trigger: 'alias',
-        });
-        return { crops: result.crops };
-      } catch (err) {
-        // Con una colisión sin resolver este alias no decide nada sobre el
-        // productor: solo informa los cultivos de la encuesta.
-        if (!(err instanceof DocumentCollisionError)) throw err;
-        const survey = await manager.findOne(Survey, {
-          where: { surveyId },
-          relations: ['responses', 'responses.question', 'responses.option'],
-        });
-        if (!survey) throw new NotFoundException('Survey not found');
-        const { crops } = resolveCropsFromResponses(
-          survey.responses ?? [],
-          await manager.find(TypeOfCrop),
-        );
-        return { crops };
-      }
-    });
-  }
-
   // ── Spec 79 — bandeja de revisión de envíos públicos ──────────────────────
 
   async findPublicSubmissions(filters: {
@@ -1400,7 +1107,8 @@ export class SurveysService {
   }
 
   // Lo que hoy tiene el productor / la finca en las columnas completables.
-  // El productor debe venir con `farm` y `farm.town` cargados.
+  // El productor debe venir con `farm` (la principal) y `farm.town` resueltos:
+  // ver `attachPrimaryFarm`.
   private toPlanFarmer(farmer: Farmer): PlanFarmerRecord {
     const pick = (
       source: object,
@@ -1430,10 +1138,12 @@ export class SurveysService {
     manager: EntityManager,
     farmerId: string,
   ): Promise<Farmer> {
-    return manager.findOneOrFail(Farmer, {
-      where: { id: farmerId },
-      relations: ['farm', 'farm.town'],
-    });
+    return attachPrimaryFarm(
+      await manager.findOneOrFail(Farmer, {
+        where: { id: farmerId },
+        relations: [...FARMER_PRIMARY_FARM_RELATIONS],
+      }),
+    );
   }
 
   // Otro envío pendiente del canal público, resumido a lo que sirve para
@@ -1552,10 +1262,12 @@ export class SurveysService {
       if (documentCandidates.length === 0 && identity.name && identity.phone) {
         const byPhone = await manager.findOne(Farmer, {
           where: { name: identity.name, phone: identity.phone },
-          relations: ['farm', 'farm.town'],
+          relations: [...FARMER_PRIMARY_FARM_RELATIONS],
           order: { createdAt: 'ASC', id: 'ASC' },
         });
-        phoneMatch = byPhone ? this.toPlanFarmer(byPhone) : null;
+        phoneMatch = byPhone
+          ? this.toPlanFarmer(attachPrimaryFarm(byPhone))
+          : null;
       }
     }
 
@@ -1706,10 +1418,14 @@ export class SurveysService {
               : null,
             reviewedAt: new Date(),
           });
-          const farmer = await manager.findOneOrFail(Farmer, {
-            where: { id: result.farmer.id },
-            relations: ['farm', 'farm.town'],
-          });
+          // Spec 104 (etapa C): `farm` es la finca principal (`farmer_farms`).
+          const farmer = attachPrimaryFarm(
+            await manager.findOneOrFail(Farmer, {
+              where: { id: result.farmer.id },
+              relations: [...FARMER_PRIMARY_FARM_RELATIONS],
+            }),
+          );
+          delete (farmer as Partial<Farmer>).farmLinks;
           return {
             farmer,
             existed: result.existed,

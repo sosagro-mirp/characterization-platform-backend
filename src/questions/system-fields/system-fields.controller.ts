@@ -25,8 +25,8 @@ export class SystemFieldsController {
     description:
       'Lista los destinos `entidad.campo` que puede tener una pregunta. Por ' +
       'defecto solo los seleccionables (`active` y `noSource`); con ' +
-      '`all=true` incluye también los `legacy`. Los alias aparecen en la ' +
-      '`aliases` de su clave canónica, no como entradas propias.',
+      '`all=true` incluye también los `legacy`. `aliases` es siempre `[]`: ' +
+      'los alias del spec 97 se retiraron en el spec 104 (etapa C).',
   })
   @ApiQuery({ name: 'all', required: false, type: Boolean })
   @ApiResponse({ status: 200, description: 'Catálogo de destinos.' })

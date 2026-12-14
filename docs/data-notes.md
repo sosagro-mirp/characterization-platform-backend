@@ -26,9 +26,9 @@ intento de asociarlas a un agricultor después.
 **Origen:** `spec/49_correccion_identidad_offline_agricultor_cultivos.md`
 (implementó el reintento tras 404) y
 `spec/51_limpieza_identidad_provisional_post_sync.md` (documentó este
-comportamiento como legítimo, sin cambiarlo). Ver el comentario de contrato en
-`src/campaign-sessions/campaign-sessions.service.ts`, junto a la creación de
-la sesión.
+comportamiento como legítimo, sin cambiarlo). El servicio que creaba las
+sesiones (`campaign-sessions.service.ts`) se eliminó en la etapa C del spec 104:
+estas filas son históricas y ya no se crean nuevas.
 
 **Al interpretar reportes:** una sesión sin agricultor no implica un fallo de
 captura ni una encuesta inválida — las respuestas siguen siendo datos válidos

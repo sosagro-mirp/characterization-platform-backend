@@ -11,7 +11,6 @@ import { User } from 'src/users/entities/user.entity';
 import { ActorType } from 'src/actor-types/entities/actor-type.entity';
 import { Department } from 'src/departments/entities/department.entity';
 import { Instrument } from 'src/instruments/entities/instrument.entity';
-import { CampaignSession } from 'src/campaign-sessions/entities/campaign-session.entity';
 import { ConsentRecord } from 'src/consents/entities/consent-record.entity';
 import { ConsentDocument } from 'src/consents/entities/consent-document.entity';
 import { ConsentDocumentsService } from 'src/consents/consent-documents.service';
@@ -148,7 +147,6 @@ export function createSurveysService(ds: DataSource): SurveysService {
     ds.getRepository(Department),
     ds.getRepository(Town),
     ds.getRepository(TypeOfCrop),
-    ds.getRepository(CampaignSession),
     ds.getRepository(Response),
     ds.getRepository(FarmerDocumentCollision),
     consentRecords,

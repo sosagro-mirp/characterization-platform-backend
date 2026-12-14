@@ -1,13 +1,11 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   Param,
   Patch,
   Post,
   Query,
-  UseInterceptors,
 } from '@nestjs/common';
 import { ParseUUIDPipe } from '@nestjs/common';
 import {
@@ -26,15 +24,11 @@ import { CreateSurveyDto } from './dto/create-survey.dto';
 import { ExtractFarmerDto } from './dto/extract-farmer.dto';
 import { ListMySurveysQueryDto } from './dto/list-my-surveys-query.dto';
 import { MySurveysPageDto } from './dto/my-surveys-page.dto';
-import { OverwriteSurveyDto } from './dto/overwrite-survey.dto';
 import { ProcessPreviewResponseDto } from './dto/process-preview-response.dto';
 import {
   ProcessPreviewQueryDto,
   ProcessPublicSubmissionDto,
 } from './dto/process-public-submission.dto';
-import { SkipStepDto } from './dto/skip-step.dto';
-import { LegacyCampaignUsageInterceptor } from '../campaigns/legacy-campaign-usage.interceptor';
-import { campaignsRetired } from '../campaigns/campaigns-retired';
 import { SurveyFilters, SurveysService } from './surveys.service';
 
 @ApiTags('Surveys')
@@ -116,7 +110,7 @@ export class SurveysController {
     name: 'farmerId',
     required: false,
     description:
-      'Filtrar por agricultor (incluye surveys vinculados a través de campaign_sessions)',
+      'Filtrar por agricultor (incluye las encuestas históricas vinculadas a través de campaign_sessions, DH8-6 del spec 104)',
     schema: { type: 'string', format: 'uuid' },
   })
   @ApiQuery({
@@ -164,27 +158,6 @@ export class SurveysController {
       farmCropId,
     };
     return this.surveysService.findAll(filters);
-  }
-
-  // Spec 104 — telemetría del uso heredado (compuerta A→B).
-  @UseInterceptors(LegacyCampaignUsageInterceptor)
-  @Get('check-duplicate')
-  @ApiBearerAuth()
-  @Roles(ROLES.ADMIN, ROLES.RESEARCHER, ROLES.POLLSTER)
-  @ApiOperation({
-    deprecated: true,
-    summary:
-      'Verificar si el farmer ya respondió este instrumento en la campaña',
-    description:
-      'Retirado en la etapa B del spec 104: responde 410 CAMPAIGNS_RETIRED. Antes verificaba duplicados dentro de una campaña.',
-  })
-  @ApiResponse({
-    status: 410,
-    description: 'CAMPAIGNS_RETIRED (spec 104, etapa B).',
-  })
-  checkDuplicate() {
-    // Spec 104 (etapa B) — sin parámetros: responde 410 antes de validar.
-    throw campaignsRetired();
   }
 
   @Get('public-submissions')
@@ -322,95 +295,6 @@ export class SurveysController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.surveysService.discardPublicSubmission(id, user.userId);
-  }
-
-  @Get('orphans')
-  @ApiBearerAuth()
-  @Roles(ROLES.ADMIN)
-  @ApiOperation({
-    summary: 'Auditar encuestas vacías huérfanas',
-    description:
-      'Lista encuestas sin respuestas que tienen una encuesta hermana en la misma sesión y ' +
-      'el mismo stepOrder que SÍ tiene respuestas — ese es el discriminador que la distingue ' +
-      'de un marcador de paso saltado (POST /api/surveys/skip-step), que siempre es la única ' +
-      'encuesta de su paso y por eso nunca aparece en esta lista. Solo lectura. Spec 70.',
-  })
-  @ApiResponse({
-    status: 200,
-    description:
-      'Array de { surveyId, createdAt, stepOrder, siblingSurveyId } — candidatas a borrado.',
-  })
-  findOrphanSurveys() {
-    return this.surveysService.findOrphanSurveys();
-  }
-
-  @Post('overwrite')
-  @ApiBearerAuth()
-  @Roles(ROLES.ADMIN, ROLES.RESEARCHER, ROLES.POLLSTER)
-  @ApiOperation({
-    summary: 'Descartar un survey duplicado',
-    description:
-      'Elimina el survey duplicado (y sus respuestas en cascada). No crea ningún survey de ' +
-      'reemplazo — el cliente inicia el nuevo con POST /api/surveys recién cuando exista al ' +
-      'menos una respuesta (spec 70: evita dejar una fila vacía huérfana si el encuestador ' +
-      'abandona después de sobrescribir). Retorna { discardedSurveyId } del survey eliminado.',
-  })
-  @ApiResponse({ status: 201, description: '{ discardedSurveyId: string }' })
-  @ApiResponse({
-    status: 400,
-    description: 'El survey no pertenece a la misma campaña que la sesión.',
-  })
-  @ApiResponse({
-    status: 404,
-    description: 'Survey, sesión o instrumento no encontrado.',
-  })
-  overwriteSurvey(@Body() dto: OverwriteSurveyDto) {
-    return this.surveysService.overwriteSurvey(dto);
-  }
-
-  // Spec 104 — telemetría del uso heredado (compuerta B→C).
-  @UseInterceptors(LegacyCampaignUsageInterceptor)
-  @Post('skip-step')
-  @ApiBearerAuth()
-  @Roles(ROLES.ADMIN, ROLES.RESEARCHER, ROLES.POLLSTER)
-  @ApiOperation({
-    summary: 'Marcar un paso como completado sin registrar respuestas',
-    description:
-      'Crea un survey vacío con el stepOrder indicado, actuando como marcador para que ' +
-      'getNextStep no vuelva a sugerir ese paso. Idempotente por (sessionId, stepOrder) ' +
-      '(spec 70, Fase 10): si ya existe cualquier encuesta para ese paso —un marcador previo ' +
-      'o una completada de verdad— devuelve esa en vez de crear una segunda.',
-  })
-  @ApiResponse({ status: 201, description: '{ surveyId: string }' })
-  @ApiResponse({
-    status: 404,
-    description: 'Sesión o instrumento no encontrado.',
-  })
-  skipStep(@Body() dto: SkipStepDto) {
-    return this.surveysService.skipStep(dto);
-  }
-
-  @Delete(':id')
-  @ApiBearerAuth()
-  @Roles(ROLES.ADMIN)
-  @ApiOperation({
-    summary: 'Borrar una encuesta huérfana candidata',
-    description:
-      'Borrado acotado: solo acepta encuestas que aparecerían en GET /api/surveys/orphans ' +
-      '— sin respuestas propias y con una hermana con respuestas en la misma sesión y ' +
-      'stepOrder. Rechaza con 409 cualquier encuesta con respuestas o que sea la única de su ' +
-      'paso (incluye marcadores de paso saltado). Nunca borra en cascada datos de campo. Spec 70.',
-  })
-  @ApiParam({ name: 'id', format: 'uuid', description: 'ID de la encuesta' })
-  @ApiResponse({ status: 200, description: '{ deletedSurveyId: string }' })
-  @ApiResponse({ status: 404, description: 'Encuesta no encontrada.' })
-  @ApiResponse({
-    status: 409,
-    description:
-      'La encuesta tiene respuestas, o no tiene una hermana con respuestas en el mismo paso.',
-  })
-  deleteOrphanSurvey(@Param('id', ParseUUIDPipe) id: string) {
-    return this.surveysService.deleteOrphanSurvey(id);
   }
 
   @Get('mine')
@@ -579,28 +463,6 @@ export class SurveysController {
     return this.surveysService.markAsSynchronized(id, user);
   }
 
-  @Post(':id/extract-crops')
-  @ApiBearerAuth()
-  @Roles(ROLES.ADMIN, ROLES.RESEARCHER, ROLES.POLLSTER)
-  @ApiOperation({
-    summary: 'Extraer cultivos desde respuestas S2',
-    description:
-      'Lee las respuestas con systemField crop.* y valor true, identifica los TypeOfCrop ' +
-      'correspondientes y los asigna a la CampaignSession. Spec 94: además SUMA los cultivos a la ' +
-      'finca del productor (nunca quita ninguno; reactiva los archivados) y ancla la encuesta a su ' +
-      'finca y cultivo de finca (`farm_id`, `farm_crop_id`, `crop_id` derivado).',
-  })
-  @ApiParam({
-    name: 'id',
-    format: 'uuid',
-    description: 'ID de la encuesta (survey)',
-  })
-  @ApiResponse({ status: 201, description: '{ crops: TypeOfCrop[] }' })
-  @ApiResponse({ status: 404, description: 'Encuesta no encontrada.' })
-  extractCrops(@Param('id', ParseUUIDPipe) id: string) {
-    return this.surveysService.extractCrops(id);
-  }
-
   @Post(':id/extract-farmer')
   @ApiBearerAuth()
   @Roles(ROLES.ADMIN, ROLES.RESEARCHER, ROLES.POLLSTER)
@@ -608,7 +470,7 @@ export class SurveysController {
     summary: 'Extraer agricultor desde respuestas S1',
     description:
       'Lee las respuestas de la encuesta que tienen systemField asignado (prefijo farmer.* / farm.*), ' +
-      'crea o reutiliza un Farmer y lo vincula a la CampaignSession. Spec 94: la finca nueva queda como ' +
+      'crea o reutiliza un Farmer. Spec 94: la finca nueva queda como ' +
       'vínculo principal del productor (`farmer_farms`) y la encuesta se ancla a su finca principal; el ' +
       '`farmer` de la respuesta trae `farm` (la principal) y `farms[]`. Si el documentId coincide con un ' +
       'Farmer existente cuyo nombre no corresponde (spec 68), responde 409 sin mutar nada — a menos ' +

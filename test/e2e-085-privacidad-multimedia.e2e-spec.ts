@@ -804,7 +804,10 @@ describe('spec-085 — privacidad de multimedia: URL firmada y borrado efectivo 
   // ── Criterio 10 — otros caminos de borrado ────────────────────────────────
 
   describe('otros caminos que eliminan filas de media_attachments (criterio 10)', () => {
-    it('TC-085-E15 · borrar una encuesta huérfana elimina también sus objetos', async () => {
+    // Spec 104 (etapa C): el borrado de encuestas huérfanas de campaña
+    // (`DELETE /api/surveys/:id`, junto con `GET /surveys/orphans`) se retiró.
+    // La ruta responde 404 y no borra la encuesta ni sus adjuntos.
+    it('TC-085-E15 · DELETE /surveys/:id ya no existe (404) y no borra adjuntos', async () => {
       const uploaded = await uploadAttachment(
         adminToken,
         orphanSurveyId,
@@ -815,10 +818,10 @@ describe('spec-085 — privacidad de multimedia: URL firmada y borrado efectivo 
       await request(app.getHttpServer())
         .delete(`/api/surveys/${orphanSurveyId}`)
         .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
+        .expect(404);
 
-      expect(await attachmentRowExists(uploaded.attachmentId)).toBe(false);
-      expect(r2.has(uploaded.storageKey)).toBe(false);
+      expect(await attachmentRowExists(uploaded.attachmentId)).toBe(true);
+      expect(r2.has(uploaded.storageKey)).toBe(true);
     });
 
     it('TC-085-E16 · borrar una pregunta multimedia con adjunto pendiente elimina sus objetos', async () => {

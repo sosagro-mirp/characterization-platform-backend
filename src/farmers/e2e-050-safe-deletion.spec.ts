@@ -5,12 +5,8 @@ import { FarmersService } from './farmers.service';
 import { Farmer } from './entities/farmer.entity';
 import { Farm } from 'src/farms/entities/farm.entity';
 import { Town } from 'src/towns/entities/town.entity';
-import { CampaignSessionsService } from 'src/campaign-sessions/campaign-sessions.service';
 import { CampaignSession } from 'src/campaign-sessions/entities/campaign-session.entity';
-import { Campaign } from 'src/campaigns/entities/campaign.entity';
-import { TypeOfCrop } from 'src/types-of-crops/entities/type-of-crop.entity';
 import { Survey } from 'src/surveys/entities/survey.entity';
-import { User } from 'src/users/entities/user.entity';
 import { FarmerDocumentCollision } from './entities/farmer-document-collision.entity';
 import { ConsentRecordsService } from '../consents/consent-records.service';
 
@@ -47,7 +43,6 @@ import { ConsentRecordsService } from '../consents/consent-records.service';
  */
 
 const FARMER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const SESSION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // FarmersService.remove — criterios 1-6
@@ -218,133 +213,7 @@ describe('FarmersService.remove — borrado seguro (spec 50)', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 // CampaignSessionsService.remove — criterios 7-9
 // ─────────────────────────────────────────────────────────────────────────────
-
-describe('CampaignSessionsService.remove — borrado acotado (spec 50)', () => {
-  let service: CampaignSessionsService;
-  let sessionsRepository: {
-    findOne: jest.Mock;
-    remove: jest.Mock;
-    delete: jest.Mock;
-    create: jest.Mock;
-    save: jest.Mock;
-    createQueryBuilder: jest.Mock;
-    manager: { transaction: jest.Mock };
-  };
-  let surveysRepository: { count: jest.Mock };
-
-  /**
-   * `remove()` corre dentro de `sessionsRepository.manager.transaction(cb)`
-   * (fix del hallazgo 🟠-2 de `docs/reports/auditorias/14-auditoria-backend-spec50.md`
-   * — lock pesimista para cerrar la ventana de carrera con el CASCADE). Este
-   * mock simula el `EntityManager` transaccional: `createQueryBuilder(...)
-   * .setLock(...).where(...).getOne()` para el lock, `getRepository(Survey)
-   * .count(...)` para el conteo, y `remove(...)` para el borrado final.
-   */
-  const sessionFixture = { sessionId: SESSION_ID };
-  let queryBuilder: {
-    setLock: jest.Mock;
-    where: jest.Mock;
-    getOne: jest.Mock;
-  };
-  let transactionManager: {
-    createQueryBuilder: jest.Mock;
-    getRepository: jest.Mock;
-    remove: jest.Mock;
-  };
-
-  beforeEach(async () => {
-    queryBuilder = {
-      setLock: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      getOne: jest.fn().mockResolvedValue(sessionFixture),
-    };
-    surveysRepository = { count: jest.fn().mockResolvedValue(0) };
-    transactionManager = {
-      createQueryBuilder: jest.fn(() => queryBuilder),
-      getRepository: jest.fn(() => surveysRepository),
-      remove: jest.fn().mockResolvedValue(sessionFixture),
-    };
-
-    sessionsRepository = {
-      findOne: jest.fn().mockResolvedValue(sessionFixture),
-      remove: jest.fn().mockResolvedValue(sessionFixture),
-      delete: jest.fn().mockResolvedValue({ affected: 1 }),
-      create: jest.fn(),
-      save: jest.fn(),
-      createQueryBuilder: jest.fn(),
-      manager: {
-        transaction: jest.fn((cb: (m: typeof transactionManager) => unknown) =>
-          cb(transactionManager),
-        ),
-      },
-    };
-
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        CampaignSessionsService,
-        {
-          provide: getRepositoryToken(CampaignSession),
-          useValue: sessionsRepository,
-        },
-        {
-          provide: getRepositoryToken(Campaign),
-          useValue: { findOne: jest.fn() },
-        },
-        {
-          provide: getRepositoryToken(TypeOfCrop),
-          useValue: { findBy: jest.fn() },
-        },
-        {
-          provide: getRepositoryToken(Farmer),
-          useValue: { findOne: jest.fn() },
-        },
-        { provide: getRepositoryToken(User), useValue: { findOne: jest.fn() } },
-        { provide: getRepositoryToken(Survey), useValue: surveysRepository },
-      ],
-    }).compile();
-
-    service = module.get<CampaignSessionsService>(CampaignSessionsService);
-  });
-
-  it('criterio 7: borra una sesión sin encuestas asociadas', async () => {
-    await expect(service.remove(SESSION_ID)).resolves.toBeUndefined();
-
-    expect(queryBuilder.setLock).toHaveBeenCalledWith('pessimistic_write');
-    expect(transactionManager.remove).toHaveBeenCalledWith(sessionFixture);
-  });
-
-  it('criterio 8: rechaza el borrado de una sesión con encuestas', async () => {
-    surveysRepository.count.mockResolvedValue(2);
-
-    await expect(service.remove(SESSION_ID)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
-  });
-
-  it('criterio 8: el mensaje del conflicto es el contrato acordado', async () => {
-    surveysRepository.count.mockResolvedValue(2);
-
-    await expect(service.remove(SESSION_ID)).rejects.toThrow(
-      'Campaign session has surveys and cannot be deleted',
-    );
-  });
-
-  it('criterio 8: no borra nada cuando hay encuestas (protege el CASCADE)', async () => {
-    // Sin esta guarda, el CASCADE de surveys.campaign_session_id y el de
-    // responses.survey_id borrarían datos de campo en silencio.
-    surveysRepository.count.mockResolvedValue(1);
-
-    await expect(service.remove(SESSION_ID)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
-    expect(transactionManager.remove).not.toHaveBeenCalled();
-  });
-
-  it('criterio 9: una sesión inexistente da NotFoundException', async () => {
-    queryBuilder.getOne.mockResolvedValue(null);
-
-    await expect(service.remove(SESSION_ID)).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
-  });
-});
+// Spec 104 (etapa C): `CampaignSessionsService` y `DELETE /campaign-sessions/:id`
+// se eliminaron (las rutas de sesiones responden 404, C18). Las tablas de
+// campañas se conservan en solo lectura (DH8-1), así que ya no hay borrado de
+// sesiones que probar; el bloque de los criterios 7-9 se retiró con el servicio.

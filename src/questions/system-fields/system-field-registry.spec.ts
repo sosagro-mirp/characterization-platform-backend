@@ -16,16 +16,21 @@ describe('system-field-registry', () => {
     expect(new Set(all).size).toBe(all.length);
   });
 
-  it('resuelve alias a la clave canónica', () => {
-    expect(canonicalKey('farm.mainCrop')).toBe('farm.crops');
-    expect(canonicalKey('crop.canamo')).toBe('farm.hasCrop.canamo');
+  // Spec 104 (etapa C, DH8-8): los alias se retiraron; las claves viejas ya
+  // no resuelven a la canónica.
+  it('no quedan alias: las claves viejas no se reconocen', () => {
+    expect(SYSTEM_FIELDS.every((d) => d.aliases.length === 0)).toBe(true);
+    expect(canonicalKey('farm.mainCrop')).toBeNull();
+    expect(canonicalKey('crop.canamo')).toBeNull();
+    expect(canonicalKey('farm.hasCrop.canamo')).toBe('farm.hasCrop.canamo');
     expect(canonicalKey(' farmer.name ')).toBe('farmer.name');
     expect(canonicalKey('foo.bar')).toBeNull();
     expect(canonicalKey(null)).toBeNull();
   });
 
-  it('keysFor devuelve la canónica y sus alias', () => {
-    expect(keysFor('farm.mainCrop')).toEqual(['farm.crops', 'farm.mainCrop']);
+  it('keysFor devuelve solo la canónica (spec 104: sin alias)', () => {
+    expect(keysFor('farm.crops')).toEqual(['farm.crops']);
+    expect(keysFor('farm.mainCrop')).toEqual([]);
     expect(keysFor('farm.vereda')).toEqual(['farm.vereda']);
     expect(keysFor('nope')).toEqual([]);
   });
@@ -73,15 +78,22 @@ describe('system-field-registry', () => {
       ).toBe('SYSTEM_FIELD_TYPE_MISMATCH');
     });
 
-    it('acepta una legacy sin cambios y normaliza el alias', () => {
+    it('acepta una legacy sin cambios y rechaza un alias retirado', () => {
       expect(
         assertAssignableSystemField('farmer.isRespondent', 'yes_no', {
           unchanged: true,
         }).key,
       ).toBe('farmer.isRespondent');
-      expect(
-        assertAssignableSystemField('farm.mainCrop', 'multiple_choice').key,
-      ).toBe('farm.crops');
+      // Spec 104 (etapa C, DH8-8): `farm.mainCrop` ya no es un alias de
+      // `farm.crops`; asignarlo se rechaza como clave desconocida.
+      let code: string | null = null;
+      try {
+        assertAssignableSystemField('farm.mainCrop', 'multiple_choice');
+      } catch (e) {
+        code = (e as { getResponse: () => { code: string } }).getResponse()
+          .code;
+      }
+      expect(code).toBe('SYSTEM_FIELD_UNKNOWN');
     });
 
     it('assertTypeCompatible valida solo el tipo', () => {

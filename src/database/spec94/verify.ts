@@ -62,6 +62,8 @@ const SCHEMA_CHECK = `
   SELECT
     to_regclass('public.farmer_farms') IS NOT NULL AS "farmerFarms",
     EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'farmers' AND column_name = 'farm_id') AS "farmerFarmId",
+    EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_name = 'surveys' AND column_name = 'farm_crop_id') AS "surveyAnchors",
     EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_name = 'farms_crops' AND column_name = 'farm_crop_id') AS "farmCrops"`;
@@ -106,10 +108,17 @@ const EMPTY_REPORT: Spec94Report = {
 export async function verifySpec94(
   manager: EntityManager,
 ): Promise<Spec94Report> {
-  const [schema] =
-    await manager.query<
-      { farmerFarms: boolean; surveyAnchors: boolean; farmCrops: boolean }[]
-    >(SCHEMA_CHECK);
+  const [schema] = await manager.query<
+    {
+      farmerFarms: boolean;
+      farmerFarmId: boolean;
+      surveyAnchors: boolean;
+      farmCrops: boolean;
+    }[]
+  >(SCHEMA_CHECK);
+  // Spec 104 (etapa C): `farmers.farm_id` (el espejo) se retiró. Sin la columna,
+  // "con finca" es "con finca principal" y las invariantes del espejo no aplican.
+  const hasMirror = schema.farmerFarmId;
   const schemaReady =
     schema.farmerFarms && schema.surveyAnchors && schema.farmCrops;
 
@@ -120,7 +129,9 @@ export async function verifySpec94(
     farmers: await scalar(manager, `SELECT count(*) AS n FROM farmers`),
     farmersWithFarm: await scalar(
       manager,
-      `SELECT count(*) AS n FROM farmers WHERE farm_id IS NOT NULL`,
+      hasMirror
+        ? `SELECT count(*) AS n FROM farmers WHERE farm_id IS NOT NULL`
+        : `SELECT count(DISTINCT farmer_id) AS n FROM farmer_farms WHERE is_primary`,
     ),
     farms: await scalar(manager, `SELECT count(*) AS n FROM farms`),
     farmsCrops: await scalar(manager, `SELECT count(*) AS n FROM farms_crops`),
@@ -173,14 +184,16 @@ export async function verifySpec94(
     invariant(
       'C1-mirror',
       'Todo agricultor con farm_id tiene su finca como vínculo principal en farmer_farms',
-      await scalar(
-        manager,
-        `SELECT count(*) AS n FROM farmers f
-          WHERE f.farm_id IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM farmer_farms ff
-                             WHERE ff.farmer_id = f.id AND ff.farm_id = f.farm_id
-                               AND ff.is_primary)`,
-      ),
+      hasMirror
+        ? await scalar(
+            manager,
+            `SELECT count(*) AS n FROM farmers f
+              WHERE f.farm_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM farmer_farms ff
+                                 WHERE ff.farmer_id = f.id AND ff.farm_id = f.farm_id
+                                   AND ff.is_primary)`,
+          )
+        : 0,
     ),
     invariant(
       'C1-single-primary',
@@ -195,12 +208,14 @@ export async function verifySpec94(
     invariant(
       'C1-primary-mirrored',
       'Toda finca principal de farmer_farms es la de farmers.farm_id',
-      await scalar(
-        manager,
-        `SELECT count(*) AS n FROM farmer_farms ff
-           JOIN farmers f ON f.id = ff.farmer_id
-          WHERE ff.is_primary AND f.farm_id IS DISTINCT FROM ff.farm_id`,
-      ),
+      hasMirror
+        ? await scalar(
+            manager,
+            `SELECT count(*) AS n FROM farmer_farms ff
+               JOIN farmers f ON f.id = ff.farmer_id
+              WHERE ff.is_primary AND f.farm_id IS DISTINCT FROM ff.farm_id`,
+          )
+        : 0,
     ),
     // C2 — la encuesta de una sesión con productor tiene farmer_id.
     invariant(

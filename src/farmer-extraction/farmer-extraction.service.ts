@@ -3,7 +3,6 @@ import { canonicalKey } from '../questions/system-fields/system-field-registry';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { ActorType } from 'src/actor-types/entities/actor-type.entity';
-import { CampaignSession } from 'src/campaign-sessions/entities/campaign-session.entity';
 import {
   normalizeDocumentId,
   selectFarmerByDocument,
@@ -18,6 +17,7 @@ import {
   listActiveFarmCrops,
 } from 'src/farmer-farms/farm-links';
 import type { FarmerFarmRole } from 'src/farmer-farms/entities/farmer-farm.entity';
+import { attachPrimaryFarm } from 'src/farmer-farms/farm-views';
 import { pickFarmCrop } from 'src/farmer-farms/pick-farm-crop';
 import { Response } from 'src/responses/entities/response.entity';
 import { Survey } from 'src/surveys/entities/survey.entity';
@@ -155,8 +155,9 @@ const emptyChanges = (): ExtractionChanges => ({
  * Spec 95 — extracción unificada del productor, la finca y los cultivos.
  *
  * Una sola ruta, en el backend, idempotente y sin pisar valores (D-H3-B): la
- * disparan `POST /responses/batch` (`runForBatch`), el procesado público y los
- * alias `extract-farmer` / `extract-crops`. Siempre corre dentro de una
+ * disparan `POST /responses/batch` (`runForBatch`), el procesado público y el
+ * alias `extract-farmer` (`extract-crops` se retiró en el spec 104, etapa C).
+ * Siempre corre dentro de una
  * transacción que abre el llamador (`manager`).
  */
 @Injectable()
@@ -219,12 +220,7 @@ export class FarmerExtractionService {
     });
     const { fieldMap } = buildSystemFieldMapWithWarnings(responses);
     const identity = this.pickFarmerIdentity(fieldMap);
-    const farmValues = await this.submittedFarmValues(
-      manager,
-      fieldMap,
-      null,
-      null,
-    );
+    const farmValues = this.submittedFarmValues(fieldMap, null);
     delete farmValues.townId;
     return {
       fieldMap,
@@ -594,7 +590,6 @@ export class FarmerExtractionService {
         'responses',
         'responses.question',
         'responses.option',
-        'campaignSession',
         'farmer',
       ],
     });
@@ -616,19 +611,15 @@ export class FarmerExtractionService {
       });
     }
 
-    const session = survey.campaignSession
-      ? await manager.findOne(CampaignSession, {
-          where: { sessionId: survey.campaignSession.sessionId },
-          relations: ['crops', 'farmer'],
-        })
-      : null;
+    // Spec 104 (etapa C): la extracción ya no lee la sesión de campaña ni
+    // escribe `campaign_sessions_crops`.
 
     // Idempotencia: ya se extrajo de esta encuesta. Un reintento no repite el
-    // trabajo, pero sí repara lo barato e idempotente (enlace de la sesión,
-    // constancias huérfanas y anclaje a la finca principal).
+    // trabajo, pero sí repara lo barato e idempotente (constancias huérfanas y
+    // anclaje a la finca principal).
     if (survey.extractionStatus === 'done' && survey.farmer) {
       await this.anchorToKnownFarm(manager, survey, survey.farmer.id);
-      await this.propagate(manager, survey, session, survey.farmer, {
+      await this.propagate(manager, survey, survey.farmer, {
         opts,
         fromIdentity: false,
         changes,
@@ -699,9 +690,8 @@ export class FarmerExtractionService {
     }
 
     if (!farmer) {
-      // Sin identidad propia: el productor conocido de la sesión o del alias.
-      farmer = session?.farmer ?? null;
-      if (!farmer && survey.clientFarmerId) {
+      // Sin identidad propia: el productor conocido del alias.
+      if (survey.clientFarmerId) {
         farmer = await this.findFarmerByAlias(manager, survey.clientFarmerId);
       }
       existed = farmer !== null;
@@ -738,7 +728,7 @@ export class FarmerExtractionService {
         ...(survey.farmer ? {} : { farmerId: farmer.id }),
       });
       await this.anchorToKnownFarm(manager, survey, farmer.id);
-      await this.propagate(manager, survey, session, farmer, {
+      await this.propagate(manager, survey, farmer, {
         opts,
         fromIdentity,
         changes,
@@ -754,20 +744,10 @@ export class FarmerExtractionService {
     }
 
     // ── finca ──────────────────────────────────────────────────────────────
-    const town = await this.resolveTown(
-      manager,
-      responses,
-      session?.sessionId ?? null,
-      opts.townId,
-    );
+    const town = await this.resolveTown(manager, responses, opts.townId);
     const submittedFarmName =
       (fieldMap['farm.name'] as string | undefined) ?? null;
-    const farmValues = await this.submittedFarmValues(
-      manager,
-      fieldMap,
-      town?.townId ?? null,
-      session?.sessionId ?? null,
-    );
+    const farmValues = this.submittedFarmValues(fieldMap, town?.townId ?? null);
     const responseIdBySystemField = new Map<string, string>();
     for (const r of responses) {
       const raw = r.question?.systemField;
@@ -915,13 +895,6 @@ export class FarmerExtractionService {
     // ── cultivos ───────────────────────────────────────────────────────────
     let farmCrops: { farmCropId: string; cropId: string; name: string }[] = [];
     let farmCropId: string | null = survey.farmCropId ?? null;
-    const previousSessionCropIds = (session?.crops ?? []).map((c) => c.cropId);
-    if (session && crops.length > 0) {
-      // `campaign_sessions_crops` se sigue escribiendo como hoy: las
-      // condiciones de paso de la campaña lo leen hasta H8.
-      session.crops = crops;
-      await manager.save(CampaignSession, session);
-    }
     if (farm) {
       const before = new Set(
         (await listActiveFarmCrops(manager, farm.farmId)).map((c) => c.cropId),
@@ -951,10 +924,8 @@ export class FarmerExtractionService {
         farmCropId = explicitCropId
           ? (active.find((a) => a.cropId === explicitCropId)?.farmCropId ??
             null)
-          : (pickFarmCrop(active, [
-              crops.map((c) => c.cropId),
-              previousSessionCropIds,
-            ]).farmCropId ?? null);
+          : (pickFarmCrop(active, [crops.map((c) => c.cropId)]).farmCropId ??
+            null);
       }
     }
 
@@ -965,7 +936,7 @@ export class FarmerExtractionService {
       ...(farm && farmCropId ? { farmCropId } : {}),
     });
 
-    await this.propagate(manager, survey, session, farmer, {
+    await this.propagate(manager, survey, farmer, {
       opts,
       fromIdentity,
       changes,
@@ -1078,14 +1049,14 @@ export class FarmerExtractionService {
   }
 
   /**
-   * Enlaces que dependen del productor ya resuelto: sesión, encuestas hermanas,
-   * constancias de consentimiento, alias provisional y encuestas que esperaban
-   * ese alias. Todo idempotente.
+   * Enlaces que dependen del productor ya resuelto: constancias de
+   * consentimiento, alias provisional y encuestas que esperaban ese alias. Todo
+   * idempotente. Spec 104 (etapa C): ya no enlaza la sesión de campaña ni sus
+   * encuestas hermanas.
    */
   private async propagate(
     manager: EntityManager,
     survey: Survey,
-    session: CampaignSession | null,
     farmer: Farmer,
     ctx: {
       opts: ExtractOptions;
@@ -1096,39 +1067,6 @@ export class FarmerExtractionService {
     const { opts } = ctx;
     const cascade = opts.cascade !== false;
     const waiting: string[] = [];
-
-    if (session) {
-      if (ctx.fromIdentity && session.farmer?.id !== farmer.id) {
-        await manager.update(
-          CampaignSession,
-          { sessionId: session.sessionId },
-          { farmer },
-        );
-      }
-      const siblings = await this.updateReturning<{
-        survey_id: string;
-        extraction_status: string | null;
-      }>(
-        manager,
-        `UPDATE surveys SET farmer_id = $1
-          WHERE campaign_session_id = $2 AND farmer_id IS NULL AND survey_id <> $3
-            AND (extraction_status IS NULL OR extraction_status IN ('no_identity', 'pending_alias'))
-        RETURNING survey_id, extraction_status`,
-        [farmer.id, session.sessionId, survey.surveyId],
-      );
-      waiting.push(
-        ...siblings
-          .filter((s) => s.extraction_status !== null)
-          .map((s) => s.survey_id),
-      );
-      await this.safeConsentLink(manager, `session=${session.sessionId}`, () =>
-        this.consentRecordsService.linkOrphansToFarmer(
-          session.sessionId,
-          farmer.id,
-          manager,
-        ),
-      );
-    }
 
     await this.safeConsentLink(manager, `survey=${survey.surveyId}`, () =>
       this.consentRecordsService.linkOrphansToFarmerBySurvey(
@@ -1209,7 +1147,7 @@ export class FarmerExtractionService {
     return manager.findOne(Farmer, { where: { id: rows[0].farmer_id } });
   }
 
-  /** Fincas del productor, la principal primero; cae al espejo `farmers.farm_id`. */
+  /** Fincas del productor (`farmer_farms`), la principal primero. */
   private async listFarmerFarms(
     manager: EntityManager,
     farmerId: string,
@@ -1223,14 +1161,7 @@ export class FarmerExtractionService {
         ORDER BY ff.is_primary DESC, ff.created_at ASC`,
       [farmerId],
     );
-    if (links.length > 0) return links;
-    const mirror = await manager.query<{ farmId: string; name: string }[]>(
-      `SELECT f.farm_id AS "farmId", f.name AS name
-         FROM farmers fr JOIN farms f ON f.farm_id = fr.farm_id
-        WHERE fr.id = $1`,
-      [farmerId],
-    );
-    return mirror.map((m) => ({ ...m, isPrimary: true }));
+    return links;
   }
 
   private pickValues(
@@ -1258,23 +1189,15 @@ export class FarmerExtractionService {
   }
 
   /**
-   * Valores de la finca que trae el envío. Spec 95 (D-H3-10): la vereda que la
-   * encuesta no trae se toma de otra encuesta de la misma sesión.
+   * Valores de la finca que trae el envío. Spec 104 (etapa C): ya no se
+   * completan con otra encuesta de la misma sesión de campaña (D-H3-10).
    */
-  private async submittedFarmValues(
-    manager: EntityManager,
+  private submittedFarmValues(
     fieldMap: Record<string, SystemFieldValue>,
     townId: string | null,
-    sessionId: string | null,
-  ): Promise<Record<string, unknown>> {
-    let vereda: SystemFieldValue | undefined = fieldMap['farm.vereda'];
-    if (vereda === undefined && sessionId) {
-      vereda =
-        (await this.siblingTextValue(manager, sessionId, 'farm.vereda')) ??
-        undefined;
-    }
+  ): Record<string, unknown> {
     return {
-      vereda,
+      vereda: fieldMap['farm.vereda'],
       corregimiento: fieldMap['farm.corregimiento'],
       latitude: fieldMap['farm.latitude'],
       longitude: fieldMap['farm.longitude'],
@@ -1292,52 +1215,19 @@ export class FarmerExtractionService {
     };
   }
 
-  private async siblingTextValue(
-    manager: EntityManager,
-    sessionId: string,
-    systemField: string,
-  ): Promise<string | null> {
-    const rows = await manager.query<{ text_value: string | null }[]>(
-      `SELECT r.text_value
-         FROM responses r
-         JOIN surveys s ON s.survey_id = r.survey_id
-         JOIN questions q ON q.question_id = r.question_id
-        WHERE s.campaign_session_id = $1 AND q.system_field = $2
-          AND r.text_value IS NOT NULL AND btrim(r.text_value) <> ''
-        LIMIT 1`,
-      [sessionId, systemField],
-    );
-    return rows[0]?.text_value ?? null;
-  }
-
   /**
-   * Municipio: el de la propia encuesta (por el `metadataId` de su opción), el
-   * de otra encuesta de la sesión y, por último, el que indicó el administrador.
+   * Municipio: el de la propia encuesta (por el `metadataId` de su opción) y,
+   * si no, el que indicó el administrador. Spec 104 (etapa C): ya no se toma
+   * de otra encuesta de la misma sesión de campaña.
    */
   private async resolveTown(
     manager: EntityManager,
     responses: Survey['responses'],
-    sessionId: string | null,
     adminTownId?: string,
   ): Promise<Town | null> {
-    const ownMetadataId = responses.find(
+    const metadataId = responses.find(
       (r) => r.question?.systemField === 'farm.town',
     )?.option?.metadataId;
-    let metadataId: string | null | undefined = ownMetadataId;
-    if (!metadataId && sessionId) {
-      const rows = await manager.query<{ metadata_id: string }[]>(
-        `SELECT o.metadata_id
-           FROM responses r
-           JOIN surveys s ON s.survey_id = r.survey_id
-           JOIN questions q ON q.question_id = r.question_id
-           JOIN options_question o ON o.option_id = r.option_id
-          WHERE s.campaign_session_id = $1 AND q.system_field = 'farm.town'
-            AND o.metadata_id IS NOT NULL
-          LIMIT 1`,
-        [sessionId],
-      );
-      metadataId = rows[0]?.metadata_id;
-    }
     if (metadataId) {
       const town = await manager.findOne(Town, {
         where: { townId: metadataId },
@@ -1508,13 +1398,12 @@ export class FarmerExtractionService {
       )
       .orderBy('f.createdAt', 'ASC')
       .addOrderBy('f.id', 'ASC');
-    if (withFarm) {
-      qb.leftJoinAndSelect('f.farm', 'farm').leftJoinAndSelect(
-        'farm.town',
-        'farmTown',
-      );
-    }
-    return qb.getMany();
+    if (!withFarm) return qb.getMany();
+    // Spec 104 (etapa C): la finca es la principal de `farmer_farms`.
+    qb.leftJoinAndSelect('f.farmLinks', 'link', 'link.is_primary = true')
+      .leftJoinAndSelect('link.farm', 'farm')
+      .leftJoinAndSelect('farm.town', 'farmTown');
+    return (await qb.getMany()).map((f) => attachPrimaryFarm(f));
   }
 
   /**

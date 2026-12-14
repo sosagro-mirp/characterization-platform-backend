@@ -180,8 +180,7 @@ export class DiscrepanciesService {
       .createQueryBuilder('d')
       .where(
         `(d.farmer_id = :farmerId OR d.farm_id IN (
-            SELECT ff.farm_id FROM farmer_farms ff WHERE ff.farmer_id = :farmerId
-            UNION SELECT fr.farm_id FROM farmers fr WHERE fr.id = :farmerId AND fr.farm_id IS NOT NULL))`,
+            SELECT ff.farm_id FROM farmer_farms ff WHERE ff.farmer_id = :farmerId))`,
         { farmerId },
       )
       .orderBy('d.created_at', 'DESC');

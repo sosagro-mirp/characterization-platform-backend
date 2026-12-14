@@ -17,7 +17,6 @@ import {
 import { ConsentRecord } from './entities/consent-record.entity';
 import { ConsentDocumentsService } from './consent-documents.service';
 import { CreateConsentRecordDto } from './dto/create-consent-record.dto';
-import { CampaignSession } from '../campaign-sessions/entities/campaign-session.entity';
 import { Farmer } from '../farmers/entities/farmer.entity';
 import { Survey } from '../surveys/entities/survey.entity';
 import { User } from '../users/entities/user.entity';
@@ -79,9 +78,6 @@ export class ConsentRecordsService {
     consentDocumentId: string,
   ): FindOptionsWhere<ConsentRecord> {
     const consentDocument = { consentDocumentId };
-    if (dto.sessionId) {
-      return { session: { sessionId: dto.sessionId }, consentDocument };
-    }
     if (dto.surveyId) {
       return { survey: { surveyId: dto.surveyId }, consentDocument };
     }
@@ -95,8 +91,8 @@ export class ConsentRecordsService {
   }
 
   // Criterio 12 — sin la autorización obligatoria de tratamiento de datos no
-  // se persiste nada. Criterio 9 — idempotente por (sessionId,
-  // consentDocumentId): un reintento de la cola de sincronización no duplica.
+  // se persiste nada. Criterio 9 — idempotente por (ancla, consentDocumentId):
+  // un reintento de la cola de sincronización no duplica.
   async create(
     dto: CreateConsentRecordDto,
     userId?: string,
@@ -107,10 +103,11 @@ export class ConsentRecordsService {
       );
     }
 
-    const anchors = [dto.sessionId, dto.farmerId, dto.surveyId].filter(Boolean);
+    // Spec 104 (etapa C): el ancla `sessionId` (campaña) se retiró.
+    const anchors = [dto.farmerId, dto.surveyId].filter(Boolean);
     if (anchors.length !== 1) {
       throw new BadRequestException(
-        'Debe enviarse exactamente un ancla: sessionId, farmerId o surveyId',
+        'Debe enviarse exactamente un ancla: farmerId o surveyId',
       );
     }
 
@@ -149,9 +146,7 @@ export class ConsentRecordsService {
     }
 
     const record = this.consentRecordsRepository.create({
-      session: dto.sessionId
-        ? ({ sessionId: dto.sessionId } as CampaignSession)
-        : null,
+      session: null,
       survey: dto.surveyId ? ({ surveyId: dto.surveyId } as Survey) : null,
       farmer:
         dto.farmerId || inheritedFarmerId
@@ -321,9 +316,11 @@ export class ConsentRecordsService {
     );
   }
 
-  // Criterio 6 — invocado desde SurveysService.extractFarmer justo después de
-  // resolver el Farmer, para vincular la(s) constancia(s) huérfana(s)
-  // (farmer IS NULL) que quedaron ancladas solo por session_id.
+  // Criterio 6 — vincula la(s) constancia(s) huérfana(s) (farmer IS NULL) que
+  // quedaron ancladas solo por session_id. Spec 104 (etapa C): ya no se crean
+  // constancias por sesión ni la extracción lo invoca; queda para reparar las
+  // históricas.
+  // DEBT: sin llamador en producción desde el spec 104 (etapa C).
   /**
    * Spec 84 — `manager` permite participar en la transacción del llamador.
    * `extractFarmer` crea el agricultor dentro de una transacción; sin esto,

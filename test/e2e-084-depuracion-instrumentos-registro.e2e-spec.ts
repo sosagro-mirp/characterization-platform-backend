@@ -11,6 +11,14 @@
  * Criterios cubiertos: 1, 2, 3, 7, 8, 9, 10, 12, 13 y 14. El resto (flujos de
  * UI, dashboard, snapshot real entre entornos y entregables) vive en
  * `docs/testing/test-084-depuracion-instrumentos-registro.md`.
+ *
+ * Spec 104 (etapa C): se quitó el caso «S_REG no se puede agregar como paso de
+ * campaña» (la API de pasos ya no existe) y, del criterio 3, la llamada a
+ * `extract-crops` (retirado) y la comprobación de `campaign_sessions_crops`
+ * (la extracción ya no lee la sesión). La encuesta de Registro ya no cuelga de
+ * una sesión de campaña: la constancia se ancla a la encuesta, la finca del
+ * productor se lee de `farmer_farms` (sin `farmers.farm_id`) y la pregunta de
+ * cultivo usa la clave canónica `farm.crops` (sin alias del spec 97).
  */
 
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -84,11 +92,9 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
   let editorSurveyId: string;
 
   // Registro: instrumento con los systemField del Registro (la extracción no
-  // depende del código) + campaña y sesión.
+  // depende del código).
   let regInstrumentId: string;
   let regSurveyId: string;
-  let campaignId: string;
-  let sessionId: string;
   let townId: string;
   let cafeCropId: string;
   const regDocument = `84${Date.now().toString().slice(-8)}`;
@@ -172,14 +178,11 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
     return rows[0].option_id;
   }
 
-  async function insertSurvey(
-    instrumentId: string,
-    campaignSessionId: string | null = null,
-  ) {
+  async function insertSurvey(instrumentId: string) {
     const rows = await ds.query<{ survey_id: string }[]>(
-      `INSERT INTO surveys (survey_id, user_id, campaign_session_id, sincronized)
-       VALUES (gen_random_uuid(), $1, $2, true) RETURNING survey_id`,
-      [adminUserId, campaignSessionId],
+      `INSERT INTO surveys (survey_id, user_id, sincronized)
+       VALUES (gen_random_uuid(), $1, true) RETURNING survey_id`,
+      [adminUserId],
     );
     const surveyId = rows[0].survey_id;
     await ds.query(
@@ -358,7 +361,7 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
       'Cultivo principal',
       'single_choice',
       8,
-      { systemField: 'farm.mainCrop' },
+      { systemField: 'farm.crops' },
     );
     const optCafe = await insertOption(qCrop, 'Café', cafeCropId);
 
@@ -389,19 +392,7 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
     );
     await insertOption(qProfile, 'Extensionista', actorTypeId('extensionista'));
 
-    const campaign = await ds.query<{ campaign_id: string }[]>(
-      `INSERT INTO campaigns (campaign_id, name, is_active) VALUES (gen_random_uuid(), 'E2E 084 Campaña', true)
-       RETURNING campaign_id`,
-    );
-    campaignId = campaign[0].campaign_id;
-    const session = await ds.query<{ session_id: string }[]>(
-      `INSERT INTO campaign_sessions (session_id, campaign_id, user_id, sincronized)
-       VALUES (gen_random_uuid(), $1, $2, true) RETURNING session_id`,
-      [campaignId, adminUserId],
-    );
-    sessionId = session[0].session_id;
-
-    regSurveyId = await insertSurvey(regInstrumentId, sessionId);
+    regSurveyId = await insertSurvey(regInstrumentId);
     await insertResponse(regSurveyId, qName, { text: 'Productora E2E 084' });
     await insertResponse(regSurveyId, qDoc, { text: regDocument });
     await insertResponse(regSurveyId, qPhone, { text: regPhone });
@@ -433,10 +424,10 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
     );
     if (consentDocs.length) {
       const consent = await ds.query<{ consent_record_id: string }[]>(
-        `INSERT INTO consent_records (consent_record_id, consent_document_id, session_id,
+        `INSERT INTO consent_records (consent_record_id, consent_document_id, survey_id,
            accepted_data_processing, accepted_at, recorded_by)
          VALUES (gen_random_uuid(), $1, $2, true, now(), $3) RETURNING consent_record_id`,
-        [consentDocs[0].consent_document_id, sessionId, adminUserId],
+        [consentDocs[0].consent_document_id, regSurveyId, adminUserId],
       );
       orphanConsentId = consent[0].consent_record_id;
     }
@@ -469,32 +460,25 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
       if (surveyId)
         await safe(`DELETE FROM surveys WHERE survey_id = $1`, [surveyId]);
     }
-    const farmers = await ds.query<{ id: string; farm_id: string | null }[]>(
-      `SELECT id, farm_id FROM farmers WHERE document_id = $1`,
+    // Spec 104 (etapa C): las fincas del productor salen de `farmer_farms`.
+    const farmers = await ds.query<{ id: string; farm_ids: string[] | null }[]>(
+      `SELECT f.id, array_remove(array_agg(ff.farm_id), NULL) AS farm_ids
+         FROM farmers f LEFT JOIN farmer_farms ff ON ff.farmer_id = f.id
+        WHERE f.document_id = $1 GROUP BY f.id`,
       [regDocument],
     );
     for (const f of farmers) {
       await safe(`DELETE FROM consent_records WHERE farmer_id = $1`, [f.id]);
-      await safe(
-        `UPDATE campaign_sessions SET farmer_id = NULL WHERE farmer_id = $1`,
-        [f.id],
-      );
       await safe(`UPDATE surveys SET farmer_id = NULL WHERE farmer_id = $1`, [
         f.id,
       ]);
+      await safe(`DELETE FROM farmer_farms WHERE farmer_id = $1`, [f.id]);
       await safe(`DELETE FROM farmers WHERE id = $1`, [f.id]);
-      if (f.farm_id) {
-        await safe(`DELETE FROM farms_crops WHERE farm_id = $1`, [f.farm_id]);
-        await safe(`DELETE FROM farms WHERE farm_id = $1`, [f.farm_id]);
+      for (const farmId of f.farm_ids ?? []) {
+        await safe(`DELETE FROM farms_crops WHERE farm_id = $1`, [farmId]);
+        await safe(`DELETE FROM farms WHERE farm_id = $1`, [farmId]);
       }
     }
-    await safe(`DELETE FROM consent_records WHERE session_id = $1`, [
-      sessionId,
-    ]);
-    await safe(`DELETE FROM campaign_sessions WHERE session_id = $1`, [
-      sessionId,
-    ]);
-    await safe(`DELETE FROM campaigns WHERE campaign_id = $1`, [campaignId]);
     for (const id of [
       editorInstrumentId,
       regInstrumentId,
@@ -558,34 +542,25 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
       expect(codes).not.toContain('S_REG');
     });
 
-    // Spec 104: las escrituras de pasos de campaña responden 410, lo que
-    // cierra por completo el camino que esta guarda protegía.
-    it('no se puede agregar como paso de campaña', async () => {
-      const sReg = await ds.query<{ instrument_id: string }[]>(
-        `SELECT instrument_id FROM instruments WHERE code = 'S_REG'`,
-      );
-      await auth(http().post(`/api/campaigns/${campaignId}/steps`))
-        .send({ instrumentId: sReg[0].instrument_id, order: 1 })
-        .expect(410);
-    });
+    // Spec 104 (etapa C): se quitó «no se puede agregar como paso de campaña»;
+    // la API de pasos de campaña ya no existe.
   });
 
   // ── Criterio 3 ────────────────────────────────────────────────────────────
 
   describe('Criterio 3 — extracción del Registro sobre una misma encuesta', () => {
-    it('crea productor y finca con corregimiento, y asigna el cultivo principal a finca y sesión', async () => {
+    it('crea productor y finca con corregimiento, y asigna el cultivo principal a la finca', async () => {
+      // La extracción unificada (spec 95) ya suma los cultivos a la finca:
+      // `extract-crops` se retiró en el spec 104 (etapa C).
       const farmerRes = await auth(
         http().post(`/api/surveys/${regSurveyId}/extract-farmer`),
       ).send({});
       expect([200, 201]).toContain(farmerRes.status);
 
-      const cropsRes = await auth(
-        http().post(`/api/surveys/${regSurveyId}/extract-crops`),
-      ).send({});
-      expect([200, 201]).toContain(cropsRes.status);
-
       const farmers = await ds.query<{ farm_id: string }[]>(
-        `SELECT farm_id FROM farmers WHERE document_id = $1`,
+        `SELECT ff.farm_id FROM farmers f
+           JOIN farmer_farms ff ON ff.farmer_id = f.id AND ff.is_primary
+          WHERE f.document_id = $1`,
         [regDocument],
       );
       expect(farmers).toHaveLength(1);
@@ -606,13 +581,6 @@ describe('spec-084 — depuración de instrumentos y Registro del productor (e2e
         [farmers[0].farm_id],
       );
       expect(farmCrops.map((c) => c.crop_id)).toEqual([cafeCropId]);
-
-      const sessionCrops = await ds.query<{ crop_id: string }[]>(
-        `SELECT types_of_crops_crop_id AS crop_id FROM campaign_sessions_crops
-         WHERE campaign_sessions_session_id = $1`,
-        [sessionId],
-      );
-      expect(sessionCrops.map((c) => c.crop_id)).toContain(cafeCropId);
 
       // Selección única con systemField: se guarda el texto de la opción.
       const gender = await ds.query<{ gender: string | null }[]>(
