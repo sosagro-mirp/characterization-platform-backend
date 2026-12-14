@@ -51,7 +51,7 @@ export class CampaignSessionsController {
     deprecated: true,
     summary: 'Último agricultor encuestado por el usuario autenticado',
     description:
-      'Retorna el farmer vinculado a la sesión más reciente del usuario que tenga farmer asignado, o null si no existe.',
+      'Retirado en la etapa B del spec 104: responde 410 CAMPAIGNS_RETIRED.',
   })
   @ApiResponse({
     status: 410,
@@ -77,10 +77,8 @@ export class CampaignSessionsController {
     deprecated: true,
     summary: 'Calcular próximo paso de la campaña',
     description:
-      'Evalúa condiciones contra respuestas previas y retorna el paso ' +
-      'siguiente o null si la campaña terminó.',
+      'Retirado en la etapa B del spec 104: responde 410 CAMPAIGNS_RETIRED.',
   })
-  @ApiParam({ name: 'id', format: 'uuid' })
   @ApiResponse({
     status: 410,
     description: 'CAMPAIGNS_RETIRED (spec 104, etapa B).',

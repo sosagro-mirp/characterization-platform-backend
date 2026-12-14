@@ -172,26 +172,11 @@ export class SurveysController {
   @ApiBearerAuth()
   @Roles(ROLES.ADMIN, ROLES.RESEARCHER, ROLES.POLLSTER)
   @ApiOperation({
+    deprecated: true,
     summary:
       'Verificar si el farmer ya respondió este instrumento en la campaña',
     description:
-      'Retorna hasDuplicate=true y el surveyId del survey existente si el farmer ya tiene ' +
-      'respuestas registradas para el instrumento dentro de la campaña indicada.',
-  })
-  @ApiQuery({
-    name: 'farmerId',
-    required: true,
-    schema: { type: 'string', format: 'uuid' },
-  })
-  @ApiQuery({
-    name: 'instrumentId',
-    required: true,
-    schema: { type: 'string', format: 'uuid' },
-  })
-  @ApiQuery({
-    name: 'campaignId',
-    required: true,
-    schema: { type: 'string', format: 'uuid' },
+      'Retirado en la etapa B del spec 104: responde 410 CAMPAIGNS_RETIRED. Antes verificaba duplicados dentro de una campaña.',
   })
   @ApiResponse({
     status: 410,

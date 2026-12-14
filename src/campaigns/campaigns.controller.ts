@@ -55,7 +55,8 @@ export class CampaignsController {
   @ApiOperation({
     deprecated: true,
     summary: 'Listar campañas activas',
-    description: 'Endpoint público consumido por la PWA del encuestador.',
+    description:
+      'Desde la etapa B del spec 104 siempre devuelve [] (la captura por campañas se cerró).',
   })
   findActive() {
     return this.campaignsService.findActive();
@@ -67,10 +68,8 @@ export class CampaignsController {
     deprecated: true,
     summary: 'Estructura completa de la campaña',
     description:
-      'Retorna la campaña con sus pasos (orden, condición, instrumento ' +
-      'resumido). Endpoint público para cacheo offline.',
+      'Retirado en la etapa B del spec 104: responde 410 CAMPAIGNS_RETIRED. Para leer una campaña histórica usa GET /campaigns/:id.',
   })
-  @ApiParam({ name: 'id', format: 'uuid' })
   @ApiResponse({
     status: 410,
     description: 'CAMPAIGNS_RETIRED (spec 104, etapa B).',
