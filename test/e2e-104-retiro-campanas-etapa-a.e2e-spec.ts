@@ -23,6 +23,14 @@
  *     `surveys.legacy_campaign_name`.
  *   - `POST /surveys` con `campaignSessionId` copia el nombre de la campaña.
  *
+ * ── Etapa C (2026-12-14) ────────────────────────────────────────────────────
+ * La etapa C cambió por diseño parte de este contrato (C18–C19 de
+ * `e2e-104-retiro-campanas-etapa-c`): las rutas de campañas y sesiones ya no
+ * existen (404 en vez de 410 o 200, sin cabecera `Deprecation`) y
+ * `POST /surveys` rechaza `campaignSessionId` (400). La encuesta histórica de
+ * C3 se siembra por SQL, como la dejó la migración de la etapa A. Lo demás
+ * (RESTRICT, `legacy_campaign_name`, `campaignName`) sigue igual.
+ *
  * ENTORNO: SOLO contra la base de desarrollo (`DATABASE_URL` activa del `.env`,
  * Neon `sosagro-dev`), NUNCA contra producción. Identidades con prefijo
  * `Spec104` / `e2e-104`. Todo se elimina en `afterAll`.
@@ -90,9 +98,9 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
     return (login.body as LoginResponse).accessToken;
   }
 
+  // Etapa C: las escrituras que la etapa A dejó en 410 ya no existen (404).
   function expectRetired(res: request.Response, label: string) {
-    expect({ label, status: res.status }).toEqual({ label, status: 410 });
-    expect((res.body as { code?: string }).code).toBe('CAMPAIGNS_RETIRED');
+    expect({ label, status: res.status }).toEqual({ label, status: 404 });
   }
 
   async function deleteRule(table: string, column: string): Promise<string> {
@@ -215,8 +223,8 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
   });
 
   // ── C1 ──────────────────────────────────────────────────────────────────
-  describe('C1 — escrituras de configuración retiradas (410)', () => {
-    it('POST /campaigns → 410, aunque el cuerpo sea válido', async () => {
+  describe('C1 — escrituras de configuración retiradas (404 desde la etapa C)', () => {
+    it('POST /campaigns → 404, aunque el cuerpo sea válido', async () => {
       const res = await http()
         .post('/api/campaigns')
         .set(auth(adminToken))
@@ -224,7 +232,7 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
       expectRetired(res, 'POST /campaigns');
     });
 
-    it('PATCH y DELETE /campaigns/:id → 410 y la campaña no cambia', async () => {
+    it('PATCH y DELETE /campaigns/:id → 404 y la campaña no cambia', async () => {
       expectRetired(
         await http()
           .patch(`/api/campaigns/${campaignId}`)
@@ -245,7 +253,7 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
       expect(row?.name).toBe(CAMPAIGN_NAME);
     });
 
-    it('pasos y condiciones: POST/PATCH/DELETE → 410, antes de validar el cuerpo', async () => {
+    it('pasos y condiciones: POST/PATCH/DELETE → 404', async () => {
       const base = `/api/campaigns/${campaignId}/steps`;
       const cond = `${base}/${MISSING_UUID}/conditions`;
       const cases: [string, () => request.Test][] = [
@@ -284,15 +292,15 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
       }
     });
 
-    it('las lecturas siguen respondiendo 200', async () => {
-      await http().get('/api/campaigns').set(auth(adminToken)).expect(200);
+    // Etapa C (C18): las lecturas de campañas también se retiraron; los
+    // datos siguen en la base (C22) y `campaignName` en las encuestas (C3).
+    it('las lecturas ya no existen (404, etapa C)', async () => {
+      await http().get('/api/campaigns').set(auth(adminToken)).expect(404);
       await http()
         .get(`/api/campaigns/${campaignId}`)
         .set(auth(adminToken))
-        .expect(200);
-      await http().get('/api/campaigns/active').expect(200);
-      // Desde la etapa B, `render` responde 410 (C15 de
-      // e2e-104-retiro-campanas-etapa-b), así que ya no es una lectura vigente.
+        .expect(404);
+      await http().get('/api/campaigns/active').expect(404);
     });
   });
 
@@ -314,12 +322,23 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
     let anchoredSurveyId: string;
 
     beforeAll(async () => {
-      const viaSession = await http()
-        .post('/api/surveys')
-        .set(auth(adminToken))
-        .send({ instrumentIds: [instrumentId], campaignSessionId: sessionId })
-        .expect(201);
-      campaignSurveyId = (viaSession.body as { surveyId: string }).surveyId;
+      // Etapa C: `POST /surveys` ya no acepta `campaignSessionId` (400), así
+      // que la encuesta histórica se siembra como la dejó la etapa A: con su
+      // sesión, el productor heredado y `legacy_campaign_name`.
+      const [admin] = await ds.query<{ user_id: string }[]>(
+        `SELECT user_id FROM users WHERE email = $1`,
+        [`${PREFIX}-admin@test.local`],
+      );
+      const [legacy] = await ds.query<{ survey_id: string }[]>(
+        `INSERT INTO surveys (survey_id, campaign_session_id, farmer_id, user_id, legacy_campaign_name)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4) RETURNING survey_id`,
+        [sessionId, farmerId, admin.user_id, CAMPAIGN_NAME],
+      );
+      campaignSurveyId = legacy.survey_id;
+      await ds.query(
+        `INSERT INTO surveys_instruments (survey_id, instrument_id) VALUES ($1, $2)`,
+        [campaignSurveyId, instrumentId],
+      );
       surveyIds.push(campaignSurveyId);
 
       const anchored = await http()
@@ -331,7 +350,14 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
       surveyIds.push(anchoredSurveyId);
     });
 
-    it('C4 — POST /surveys con campaignSessionId hereda el productor y copia la campaña', async () => {
+    // Etapa C (C19): `campaignSessionId` se retiró del DTO.
+    it('C4 — POST /surveys con campaignSessionId responde 400 (etapa C)', async () => {
+      await http()
+        .post('/api/surveys')
+        .set(auth(adminToken))
+        .send({ instrumentIds: [instrumentId], campaignSessionId: sessionId })
+        .expect(400);
+      // La encuesta histórica conserva el productor y la campaña de origen.
       const [row] = await ds.query<
         { farmer_id: string | null; legacy_campaign_name: string | null }[]
       >(
@@ -397,11 +423,12 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
       }
     });
 
-    it('C2 — DELETE /campaign-sessions/:id con encuestas → 409 y no borra nada', async () => {
+    // Etapa C (C18): la ruta ya no existe; tampoco se borra nada.
+    it('C2 — DELETE /campaign-sessions/:id → 404 y no borra nada', async () => {
       await http()
         .delete(`/api/campaign-sessions/${sessionId}`)
         .set(auth(adminToken))
-        .expect(409);
+        .expect(404);
       const [row] = await ds.query<{ n: string }[]>(
         `SELECT count(*)::text AS n FROM surveys WHERE campaign_session_id = $1`,
         [sessionId],
@@ -412,14 +439,17 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
 
   // ── C5 ──────────────────────────────────────────────────────────────────
   describe('C5 — telemetría de uso heredado', () => {
-    it('los endpoints de campañas y sesiones llevan Deprecation: true', async () => {
-      const active = await http().get('/api/campaigns/active').expect(200);
-      expect(active.headers['deprecation']).toBe('true');
+    // Etapa C (C18): los endpoints heredados ya no existen, así que no hay
+    // uso que registrar ni cabecera `Deprecation`.
+    it('los endpoints de campañas y sesiones ya no existen (404, etapa C)', async () => {
+      const active = await http().get('/api/campaigns/active').expect(404);
+      expect(active.headers['deprecation']).toBeUndefined();
 
       const session = await http()
         .get(`/api/campaign-sessions/${sessionId}`)
-        .set(auth(adminToken));
-      expect(session.headers['deprecation']).toBe('true');
+        .set(auth(adminToken))
+        .expect(404);
+      expect(session.headers['deprecation']).toBeUndefined();
     });
 
     it('los endpoints del flujo por productor no llevan la cabecera', async () => {

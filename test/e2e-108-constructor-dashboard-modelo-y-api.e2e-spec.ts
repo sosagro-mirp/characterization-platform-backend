@@ -1600,7 +1600,8 @@ describe('Spec 108 — constructor de dashboard: modelo y API (e2e)', () => {
       'tenure',
       'chainStage',
       'actorTypeId',
-      'campaignId',
+      // Spec 104 (etapa C, DH8-9): `campaignId` dejó de ser un filtro del
+      // dashboard (400), así que ya no figura entre los derivados de respuestas.
       'dateFrom',
       'dateTo',
     ];
@@ -1827,11 +1828,13 @@ describe('Spec 108 — constructor de dashboard: modelo y API (e2e)', () => {
         farmIds.push(farm_id);
         return farm_id;
       };
-      const farmer = async (name: string, primaryFarmId: string) => {
+      // Spec 104 (etapa C): `farmers.farm_id` se retiró; la finca principal
+      // vive solo en `farmer_farms` (la siembra `link`, abajo).
+      const farmer = async (name: string, _primaryFarmId: string) => {
         const { id } = await one<{ id: string }>(
-          `INSERT INTO farmers (id, name, farm_id) VALUES (gen_random_uuid(), $1, $2)
+          `INSERT INTO farmers (id, name) VALUES (gen_random_uuid(), $1)
            RETURNING id`,
-          [name, primaryFarmId],
+          [name],
         );
         farmerIds.push(id);
         return id;
