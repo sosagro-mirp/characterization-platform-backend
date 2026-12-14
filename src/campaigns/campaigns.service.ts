@@ -77,11 +77,10 @@ export class CampaignsService {
       .getMany();
   }
 
+  // Spec 104 (etapa B) — la captura por campañas se cerró: ninguna campaña
+  // se ofrece como activa, aunque las filas sigan existiendo para lectura.
   findActive(): Promise<Campaign[]> {
-    return this.campaignsRepository.find({
-      where: { isActive: true },
-      order: { name: 'ASC' },
-    });
+    return Promise.resolve([]);
   }
 
   async findOne(campaignId: string): Promise<Campaign> {
