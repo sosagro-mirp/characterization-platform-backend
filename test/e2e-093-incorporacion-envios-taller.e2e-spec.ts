@@ -13,6 +13,13 @@
  * `extract-crops` pasó a ser aditivo, así que C03 ya no reemplaza los
  * cultivos de la finca: conserva los previos y suma los nuevos.)
  *
+ * Spec 104 (etapa C): se quitó la regresión «C03 — extract-crops con sesión»
+ * (`extract-crops` y la escritura de `campaign_sessions_crops` se retiraron).
+ * Los productores sembrados ya no usan `farmers.farm_id` (retirada): su finca
+ * es un vínculo principal en `farmer_farms` y se lee de ahí. Las preguntas usan
+ * las claves canónicas `farm.crops` y `farm.hasCrop.canamo` (sin alias del
+ * spec 97).
+ *
  * Criterios cubiertos: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 y 17 (un
  * `describe` por criterio, prefijo `Cnn`). El 14 (bandeja) lo cubren el
  * Vitest del frontend y `test-093`; el 15 (CLI), las unitarias de la Fase 3;
@@ -313,8 +320,8 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
     createdAt?: string;
   }): Promise<string> {
     const rows = await ds.query<{ id: string }[]>(
-      `INSERT INTO farmers (id, name, document_id, phone, email, gender, farm_id, created_at)
-       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, COALESCE($7::timestamp, now()))
+      `INSERT INTO farmers (id, name, document_id, phone, email, gender, created_at)
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, COALESCE($6::timestamp, now()))
        RETURNING id`,
       [
         fields.name,
@@ -322,10 +329,17 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
         fields.phone ?? null,
         fields.email ?? null,
         fields.gender ?? null,
-        fields.farmId ?? null,
         fields.createdAt ?? null,
       ],
     );
+    // Spec 104 (etapa C): la finca del productor es su vínculo principal.
+    if (fields.farmId) {
+      await ds.query(
+        `INSERT INTO farmer_farms (farmer_id, farm_id, role, is_primary, source)
+         VALUES ($1, $2, 'producer', true, 'admin')`,
+        [rows[0].id, fields.farmId],
+      );
+    }
     return rows[0].id;
   }
 
@@ -358,8 +372,11 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
         updated_at: Date;
       }[]
     >(
-      `SELECT id, name, document_id, phone, email, gender, farm_id, updated_at
-         FROM farmers WHERE id = $1`,
+      `SELECT f.id, f.name, f.document_id, f.phone, f.email, f.gender,
+              (SELECT ff.farm_id FROM farmer_farms ff
+                WHERE ff.farmer_id = f.id AND ff.is_primary) AS farm_id,
+              f.updated_at
+         FROM farmers f WHERE f.id = $1`,
       [farmerId],
     );
     return rows[0];
@@ -401,10 +418,14 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
   async function farmersByDocument(doc: number) {
     // Comparación normalizada en la propia consulta: el documento puede estar
     // guardado con puntos, espacios o guiones.
+    // Spec 104 (etapa C): `farm_id` = finca principal de `farmer_farms`.
     return ds.query<{ id: string; name: string; farm_id: string | null }[]>(
-      `SELECT id, name, farm_id FROM farmers
-        WHERE regexp_replace(document_id, '[.\\s-]', '', 'g') = $1
-        ORDER BY created_at ASC`,
+      `SELECT f.id, f.name,
+              (SELECT ff.farm_id FROM farmer_farms ff
+                WHERE ff.farmer_id = f.id AND ff.is_primary) AS farm_id
+         FROM farmers f
+        WHERE regexp_replace(f.document_id, '[.\\s-]', '', 'g') = $1
+        ORDER BY f.created_at ASC`,
       [String(doc)],
     );
   }
@@ -727,21 +748,21 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
       'Cultivo principal',
       'single_choice',
       1,
-      'farm.mainCrop',
+      'farm.crops',
     );
     q.canamo = await insertQuestion(
       s2,
       '¿Cultiva también Cáñamo?',
       'yes_no',
       2,
-      'crop.canamo',
+      'farm.hasCrop.canamo',
     );
     q.otherCrops = await insertQuestion(
       s2,
       '¿Cultiva también…?',
       'multiple_choice',
       3,
-      'farm.mainCrop',
+      'farm.crops',
     );
     q.farmName = await insertQuestion(
       s2,
@@ -830,7 +851,7 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
       'Mapeo cultivo',
       'single_choice',
       1,
-      'farm.mainCrop',
+      'farm.crops',
     );
     q.mapTown = await insertQuestion(
       mapSectionId,
@@ -967,7 +988,7 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
       );
     }
 
-    it('POST /questions/:id/options guarda metadataId de un tipo de cultivo en farm.mainCrop', async () => {
+    it('POST /questions/:id/options guarda metadataId de un tipo de cultivo en farm.crops', async () => {
       const res = await auth(
         http().post(`/api/questions/${q.mapCrop}/options`),
       ).send({ text: 'Café (mapeo)', metadataId: cropId['Café'] });
@@ -976,7 +997,7 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
       expect(await optionMetadata(optionId)).toBe(cropId['Café']);
     });
 
-    it('POST con un municipio sobre farm.mainCrop (catálogo equivocado) → 400', async () => {
+    it('POST con un municipio sobre farm.crops (catálogo equivocado) → 400', async () => {
       const before = await optionCount('mapCrop');
       await auth(http().post(`/api/questions/${q.mapCrop}/options`))
         .send({ text: 'Municipio colado', metadataId: townA.townId })
@@ -1182,78 +1203,8 @@ describe('spec-093 — incorporación de los envíos del taller (e2e)', () => {
     });
   });
 
-  describe('C03 (regresión) — extract-crops con sesión asigna a la sesión igual que antes y, desde el spec 94, suma a la finca', () => {
-    it('asigna a la sesión y SUMA los cultivos a la finca del productor de la sesión (spec 94: aditivo, conserva los previos)', async () => {
-      const farmId = await insertFarm({
-        name: `Spec93 Finca Campo ${RUN}`,
-        crops: ['Cacao'],
-      });
-      const farmerId = await insertFarmer({
-        name: 'Spec93 Campo Regresion',
-        documentId: String(newDoc()),
-        farmId,
-      });
-      const campaign = await ds.query<{ campaign_id: string }[]>(
-        `INSERT INTO campaigns (campaign_id, name, is_active)
-         VALUES (gen_random_uuid(), $1, true) RETURNING campaign_id`,
-        [`E2E 093 Campaña ${RUN}`],
-      );
-      campaignIds.push(campaign[0].campaign_id);
-      const session = await ds.query<{ session_id: string }[]>(
-        `INSERT INTO campaign_sessions (session_id, campaign_id, user_id, farmer_id, sincronized)
-         VALUES (gen_random_uuid(), $1, $2, $3, true) RETURNING session_id`,
-        [campaign[0].campaign_id, adminUserId, farmerId],
-      );
-      const sessionId = session[0].session_id;
-      sessionIds.push(sessionId);
-
-      const survey = await ds.query<{ survey_id: string }[]>(
-        `INSERT INTO surveys (survey_id, user_id, campaign_session_id, sincronized)
-         VALUES (gen_random_uuid(), $1, $2, true) RETURNING survey_id`,
-        [adminUserId, sessionId],
-      );
-      const surveyId = survey[0].survey_id;
-      surveyIds.push(surveyId);
-      await ds.query(
-        `INSERT INTO surveys_instruments (survey_id, instrument_id) VALUES ($1, $2)`,
-        [surveyId, instrumentId],
-      );
-      await ds.query(
-        `INSERT INTO responses (response_id, survey_id, question_id, option_id)
-         VALUES (gen_random_uuid(), $1, $2, $3)`,
-        [surveyId, q.mainCrop, opt.mainCrop['Café']],
-      );
-      await ds.query(
-        `INSERT INTO responses (response_id, survey_id, question_id, boolean_value)
-         VALUES (gen_random_uuid(), $1, $2, true)`,
-        [surveyId, q.canamo],
-      );
-
-      const res = await auth(
-        http().post(`/api/surveys/${surveyId}/extract-crops`),
-      ).send({});
-      expect([200, 201]).toContain(res.status);
-      const body = res.body as { crops: { cropId: string }[] };
-      expect(body.crops.map((c) => c.cropId).sort()).toEqual(
-        sortedCropIds(['Café', 'Cáñamo']),
-      );
-
-      const sessionCrops = await ds.query<{ crop_id: string }[]>(
-        `SELECT types_of_crops_crop_id AS crop_id FROM campaign_sessions_crops
-          WHERE campaign_sessions_session_id = $1`,
-        [sessionId],
-      );
-      expect(sessionCrops.map((c) => c.crop_id).sort()).toEqual(
-        sortedCropIds(['Café', 'Cáñamo']),
-      );
-      // Spec 94: `extract-crops` es aditivo. Los cultivos previos de la finca
-      // se conservan (Cacao sigue) y los nuevos se suman; los de la sesión se
-      // asignan como antes.
-      expect(await farmCropIds(farmId)).toEqual(
-        sortedCropIds(['Cacao', 'Café', 'Cáñamo']),
-      );
-    });
-  });
+  // «C03 (regresión) — extract-crops con sesión» se quitó en el spec 104
+  // (etapa C): `extract-crops` y `campaign_sessions_crops` se retiraron.
 
   // ═════════════════════════════════════════════════════════════════════════
   // C04 — atomicidad

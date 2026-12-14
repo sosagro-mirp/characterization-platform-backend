@@ -35,6 +35,13 @@
  * hay ninguno publicado, un documento de consentimiento. Identidades con
  * prefijo `Spec95` y documentos `95<RUN><nn>`. Todo se elimina en `afterAll`.
  *
+ * Spec 104 (etapa C): se quitó C8 (`extract-crops` se retiró: la extracción
+ * del batch ya suma los cultivos) y C4 ya no usa una sesión de campaña
+ * (`campaignSessionId` responde 400): la encuesta se ancla al productor. Los
+ * productores se siembran sin `farmers.farm_id` (retirada) y su finca se lee
+ * de la principal de `farmer_farms`. La pregunta de cultivo usa la clave
+ * canónica `farm.crops` (sin alias del spec 97).
+ *
  * ENTORNO: SOLO contra la base de desarrollo (`DATABASE_URL` activa del
  * `.env`, Neon `sosagro-dev`), NUNCA contra producción. Crea y elimina un
  * trigger temporal (`spec95_*`) en C11.
@@ -83,7 +90,7 @@ const SYSTEM_FIELD: Record<FieldKey, string | null> = {
   farmName: 'farm.name',
   vereda: 'farm.vereda',
   corregimiento: 'farm.corregimiento',
-  mainCrop: 'farm.mainCrop',
+  mainCrop: 'farm.crops',
   note: null,
 };
 
@@ -426,9 +433,9 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
   }
 
   /**
-   * Siembra el estado POST-H3 de un productor con finca: finca, productor con
-   * `farm_id` espejo y su fila en `farmer_farms` (principal). Hoy la última
-   * inserción falla (la tabla no existe): el caso que la usa queda en rojo.
+   * Siembra el estado POST-H3 de un productor con finca: finca, productor y
+   * su fila en `farmer_farms` (principal). Spec 104 (etapa C): sin el espejo
+   * `farmers.farm_id`.
    */
   async function seedLinkedFarmer(fields: {
     tag: string;
@@ -464,13 +471,12 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
       }
     }
     const farmer = await ds.query<{ id: string }[]>(
-      `INSERT INTO farmers (id, name, document_id, phone, farm_id)
-       VALUES (gen_random_uuid(), $1, $2, $3, $4) RETURNING id`,
+      `INSERT INTO farmers (id, name, document_id, phone)
+       VALUES (gen_random_uuid(), $1, $2, $3) RETURNING id`,
       [
         fields.name ?? `Spec95 ${fields.tag} Productor`,
         doc,
         fields.phone ?? null,
-        farmId,
       ],
     );
     const farmerId = farmer[0].id;
@@ -482,26 +488,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
       );
     }
     return { farmerId, farmId, doc };
-  }
-
-  async function seedCampaignSession(
-    farmerId: string | null,
-  ): Promise<{ campaignId: string; sessionId: string }> {
-    const campaign = await ds.query<{ campaign_id: string }[]>(
-      `INSERT INTO campaigns (campaign_id, name, is_active)
-       VALUES (gen_random_uuid(), $1, true) RETURNING campaign_id`,
-      [`E2E 095 Campaña ${RUN} ${campaignIds.length + 1}`],
-    );
-    const campaignId = campaign[0].campaign_id;
-    campaignIds.push(campaignId);
-    const session = await ds.query<{ session_id: string }[]>(
-      `INSERT INTO campaign_sessions (session_id, campaign_id, user_id, farmer_id, sincronized)
-       VALUES (gen_random_uuid(), $1, $2, $3, true) RETURNING session_id`,
-      [campaignId, adminUserId, farmerId],
-    );
-    const sessionId = session[0].session_id;
-    sessionIds.push(sessionId);
-    return { campaignId, sessionId };
   }
 
   /** `POST /surveys` (admin). `extra` lleva los campos nuevos del spec 94. */
@@ -538,10 +524,6 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     );
   }
 
-  function extractCrops(surveyId: string) {
-    return auth(http().post(`/api/surveys/${surveyId}/extract-crops`)).send({});
-  }
-
   async function getExtraction(
     surveyId: string,
     token: string = adminToken,
@@ -575,10 +557,14 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
   }
 
   async function farmersByDocument(doc: string) {
+    // Spec 104 (etapa C): `farm_id` = finca principal de `farmer_farms`.
     return ds.query<{ id: string; name: string; farm_id: string | null }[]>(
-      `SELECT id, name, farm_id FROM farmers
-        WHERE regexp_replace(document_id, '[.\\s-]', '', 'g') = $1
-        ORDER BY created_at ASC`,
+      `SELECT f.id, f.name,
+              (SELECT ff.farm_id FROM farmer_farms ff
+                WHERE ff.farmer_id = f.id AND ff.is_primary) AS farm_id
+         FROM farmers f
+        WHERE regexp_replace(f.document_id, '[.\\s-]', '', 'g') = $1
+        ORDER BY f.created_at ASC`,
       [doc],
     );
   }
@@ -987,15 +973,15 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
   // ═════════════════════════════════════════════════════════════════════════
 
   describe('C4 — el batch suma cultivos a la finca desde cualquier encuesta y nunca quita ninguno', () => {
-    it('una encuesta de sesión con menos cultivos no quita ninguno (solo el batch, sin extract-*)', async () => {
+    // Spec 104 (etapa C): antes la encuesta colgaba de una sesión de campaña;
+    // ahora se ancla al productor.
+    it('una encuesta con menos cultivos no quita ninguno (solo el batch, sin extract-*)', async () => {
       const seeded = await seedLinkedFarmer({
         tag: 'C4a',
         farm: { crops: ['Café', 'Cacao'] },
       });
-      const { sessionId } = await seedCampaignSession(seeded.farmerId);
       const surveyId = await createSurvey('nonReg', {
-        campaignSessionId: sessionId,
-        stepOrder: 1,
+        farmerId: seeded.farmerId,
       });
       await batchOk('nonReg', surveyId, { mainCrop: 'Café' });
       // La extracción del batch dejó la encuesta anclada a Café…
@@ -1139,46 +1125,9 @@ describe('spec-094 — modelo de datos centrado en el productor (e2e)', () => {
     });
   });
 
-  // ═════════════════════════════════════════════════════════════════════════
-  // C8 — extract-crops estable y sin doble finca
-  // ═════════════════════════════════════════════════════════════════════════
-
-  describe('C8 — extract-crops devuelve la misma lista siempre y nunca crea una segunda finca, también en concurrencia', () => {
-    it('dos llamadas simultáneas + una tercera: misma lista, una sola finca vinculada', async () => {
-      const seeded = await seedLinkedFarmer({ tag: 'C8', farm: null });
-      const farmName = `Spec95 Finca C8 ${RUN}`;
-      const { sessionId } = await seedCampaignSession(seeded.farmerId);
-      const surveyId = await createSurvey('nonReg', {
-        campaignSessionId: sessionId,
-        stepOrder: 1,
-      });
-      await batchOk('nonReg', surveyId, { farmName, mainCrop: 'Cacao' });
-
-      const [a, b] = await Promise.all([
-        extractCrops(surveyId),
-        extractCrops(surveyId),
-      ]);
-      for (const r of [a, b]) expect([200, 201]).toContain(r.status);
-      const third = await extractCrops(surveyId);
-      expect([200, 201]).toContain(third.status);
-
-      const lists = [a, b, third].map((r) =>
-        ((r.body as { crops: { cropId: string }[] }).crops ?? [])
-          .map((c) => c.cropId)
-          .sort(),
-      );
-      expect(lists[0]).toEqual(sortedCropIds(['Cacao']));
-      expect(lists[1]).toEqual(lists[0]);
-      expect(lists[2]).toEqual(lists[0]);
-
-      expect(
-        await count(`SELECT COUNT(*)::text AS n FROM farms WHERE name = $1`, [
-          farmName,
-        ]),
-      ).toBe(1);
-      expect(await farmerLinks(seeded.farmerId)).toHaveLength(1);
-    });
-  });
+  // C8 (extract-crops estable y sin doble finca) se quitó en el spec 104
+  // (etapa C): `extract-crops` ya no existe. La concurrencia sin doble finca la
+  // sigue cubriendo C9 sobre el batch.
 
   // ═════════════════════════════════════════════════════════════════════════
   // C9 — dos batches concurrentes, mismo documento nuevo
