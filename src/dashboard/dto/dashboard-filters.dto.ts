@@ -126,7 +126,7 @@ export class DashboardFiltersDto {
   @ApiPropertyOptional({
     format: 'uuid',
     description:
-      'Filtro global derivado de respuestas (spec 43, D3): campaña. Filtra por survey.campaignSession.campaign.',
+      'Obsoleto (spec 104, etapa B): se acepta y se ignora. Se retira en la etapa C.',
   })
   @IsOptional()
   @IsUUID()

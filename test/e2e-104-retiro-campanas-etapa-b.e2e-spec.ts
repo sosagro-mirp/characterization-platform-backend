@@ -9,11 +9,13 @@
  * ── Contrato ────────────────────────────────────────────────────────────────
  *   - `GET /campaigns/active` → 200 `[]`.
  *   - `GET /campaigns/:id/render`, `GET /campaign-sessions/:id/next-step`,
- *     `GET /campaign-sessions/last-farmer`, `GET /surveys/check-duplicate` y
- *     `POST /campaign-sessions` → 410 `CAMPAIGNS_RETIRED`, antes de validar.
+ *     `GET /campaign-sessions/last-farmer` y `GET /surveys/check-duplicate`
+ *     → 410 `CAMPAIGNS_RETIRED`, antes de validar.
  *   - El dashboard acepta `campaignId` y lo ignora: misma respuesta que sin él.
- *   - Ingesta heredada aceptada: `POST /surveys` con `campaignSessionId`
- *     existente (201) y `PATCH /campaign-sessions/:id/sync` (200).
+ *   - Ingesta heredada aceptada: `POST /campaign-sessions` (201, DH8-13, la
+ *     sync móvil registra así las sesiones creadas sin conexión), `POST
+ *     /surveys` con `campaignSessionId` existente (201) y
+ *     `PATCH /campaign-sessions/:id/sync` (200).
  *
  * ENTORNO: SOLO desarrollo (Neon `sosagro-dev`). Datos `Spec104B`, se borran
  * en `afterAll`.
@@ -183,13 +185,15 @@ describe('Spec 104 — retiro de campañas, etapa B (e2e)', () => {
         .set(auth(pollsterToken)),
       'check-duplicate',
     );
-    expectRetired(
-      await http()
-        .post('/api/campaign-sessions')
-        .set(auth(pollsterToken))
-        .send({}),
-      'POST /campaign-sessions',
-    );
+  });
+
+  it('C17 — POST /campaign-sessions sigue aceptándose (DH8-13)', async () => {
+    const res = await http()
+      .post('/api/campaign-sessions')
+      .set(auth(pollsterToken))
+      .send({ campaignId, farmerId })
+      .expect(201);
+    expect((res.body as { sessionId?: string }).sessionId).toBeDefined();
   });
 
   it('C16 — el dashboard acepta campaignId y lo ignora', async () => {

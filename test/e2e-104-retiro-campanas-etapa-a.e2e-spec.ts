@@ -291,7 +291,8 @@ describe('Spec 104 — retiro de campañas, etapa A (e2e)', () => {
         .set(auth(adminToken))
         .expect(200);
       await http().get('/api/campaigns/active').expect(200);
-      await http().get(`/api/campaigns/${campaignId}/render`).expect(200);
+      // Desde la etapa B, `render` responde 410 (C15 de
+      // e2e-104-retiro-campanas-etapa-b), así que ya no es una lectura vigente.
     });
   });
 

@@ -23,7 +23,6 @@ import type { AuthenticatedUser } from '../auth/decorators/current-user.decorato
 import { Roles } from '../auth/decorators/roles.decorator';
 import { ROLES } from '../auth/constants';
 import { CreateSurveyDto } from './dto/create-survey.dto';
-import { CheckDuplicateQueryDto } from './dto/check-duplicate-query.dto';
 import { ExtractFarmerDto } from './dto/extract-farmer.dto';
 import { ListMySurveysQueryDto } from './dto/list-my-surveys-query.dto';
 import { MySurveysPageDto } from './dto/my-surveys-page.dto';
@@ -35,6 +34,7 @@ import {
 } from './dto/process-public-submission.dto';
 import { SkipStepDto } from './dto/skip-step.dto';
 import { LegacyCampaignUsageInterceptor } from '../campaigns/legacy-campaign-usage.interceptor';
+import { campaignsRetired } from '../campaigns/campaigns-retired';
 import { SurveyFilters, SurveysService } from './surveys.service';
 
 @ApiTags('Surveys')
@@ -172,37 +172,19 @@ export class SurveysController {
   @ApiBearerAuth()
   @Roles(ROLES.ADMIN, ROLES.RESEARCHER, ROLES.POLLSTER)
   @ApiOperation({
+    deprecated: true,
     summary:
       'Verificar si el farmer ya respondió este instrumento en la campaña',
     description:
-      'Retorna hasDuplicate=true y el surveyId del survey existente si el farmer ya tiene ' +
-      'respuestas registradas para el instrumento dentro de la campaña indicada.',
-  })
-  @ApiQuery({
-    name: 'farmerId',
-    required: true,
-    schema: { type: 'string', format: 'uuid' },
-  })
-  @ApiQuery({
-    name: 'instrumentId',
-    required: true,
-    schema: { type: 'string', format: 'uuid' },
-  })
-  @ApiQuery({
-    name: 'campaignId',
-    required: true,
-    schema: { type: 'string', format: 'uuid' },
+      'Retirado en la etapa B del spec 104: responde 410 CAMPAIGNS_RETIRED. Antes verificaba duplicados dentro de una campaña.',
   })
   @ApiResponse({
-    status: 200,
-    description: '{ hasDuplicate: boolean, surveyId?: string }',
+    status: 410,
+    description: 'CAMPAIGNS_RETIRED (spec 104, etapa B).',
   })
-  checkDuplicate(@Query() query: CheckDuplicateQueryDto) {
-    return this.surveysService.checkDuplicate(
-      query.farmerId,
-      query.instrumentId,
-      query.campaignId,
-    );
+  checkDuplicate() {
+    // Spec 104 (etapa B) — sin parámetros: responde 410 antes de validar.
+    throw campaignsRetired();
   }
 
   @Get('public-submissions')
