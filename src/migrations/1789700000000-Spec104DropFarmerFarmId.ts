@@ -30,6 +30,20 @@ export class Spec104DropFarmerFarmId1789700000000 implements MigrationInterface 
           'una finca sin vínculo en farmer_farms. Vincularlos antes de retirar la columna.',
       );
     }
+    // El espejo pudo divergir: un productor con `farm_id` cuyo vínculo a esa
+    // finca existe pero no es principal, y sin ninguna otra principal (hay 1
+    // así en producción, medido el 2026-12-14). Sin esto quedaría con
+    // `farm: null`; se promueve ese vínculo para conservar la finca que hoy
+    // devuelve la API. El índice único parcial admite una principal por
+    // productor, y aquí no tiene ninguna.
+    await queryRunner.query(
+      `UPDATE "farmer_farms" ff SET "is_primary" = true
+         FROM "farmers" f
+        WHERE ff."farmer_id" = f."id" AND ff."farm_id" = f."farm_id"
+          AND NOT ff."is_primary"
+          AND NOT EXISTS (SELECT 1 FROM "farmer_farms" p
+                           WHERE p."farmer_id" = f."id" AND p."is_primary")`,
+    );
     // Borrar la columna arrastra su FK, se llame como se llame.
     await queryRunner.query(`ALTER TABLE "farmers" DROP COLUMN "farm_id"`);
   }
