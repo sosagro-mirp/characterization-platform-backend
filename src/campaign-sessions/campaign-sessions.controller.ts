@@ -22,6 +22,7 @@ import type { AuthenticatedUser } from '../auth/decorators/current-user.decorato
 import { Roles } from '../auth/decorators/roles.decorator';
 import { ROLES } from '../auth/constants';
 import { LegacyCampaignUsageInterceptor } from '../campaigns/legacy-campaign-usage.interceptor';
+import { campaignsRetired } from '../campaigns/campaigns-retired';
 import { CampaignSessionsService } from './campaign-sessions.service';
 import { CreateCampaignSessionDto } from './dto/create-campaign-session.dto';
 
@@ -33,6 +34,8 @@ import { CreateCampaignSessionDto } from './dto/create-campaign-session.dto';
 export class CampaignSessionsController {
   constructor(private readonly sessionsService: CampaignSessionsService) {}
 
+  // Spec 104 (DH8-13) — se sigue aceptando hasta la etapa C: la sync móvil
+  // registra con él las sesiones creadas sin conexión antes del retiro.
   @Post()
   @ApiOperation({ deprecated: true, summary: 'Iniciar sesión de campaña' })
   @ApiResponse({ status: 201, description: 'Sesión creada.' })
@@ -50,9 +53,13 @@ export class CampaignSessionsController {
     description:
       'Retorna el farmer vinculado a la sesión más reciente del usuario que tenga farmer asignado, o null si no existe.',
   })
-  @ApiResponse({ status: 200, description: '{ farmerId, name, farm? } | null' })
-  async getLastFarmer(@CurrentUser() user: AuthenticatedUser) {
-    return this.sessionsService.getLastFarmer(user.userId);
+  @ApiResponse({
+    status: 410,
+    description: 'CAMPAIGNS_RETIRED (spec 104, etapa B).',
+  })
+  getLastFarmer() {
+    // Spec 104 (etapa B) — la captura por campañas se cerró.
+    throw campaignsRetired();
   }
 
   @Get(':id')
@@ -74,9 +81,13 @@ export class CampaignSessionsController {
       'siguiente o null si la campaña terminó.',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
-  async getNextStep(@Param('id', new ParseUUIDPipe()) id: string) {
-    const next = await this.sessionsService.getNextStep(id);
-    return next ?? { nextStep: null };
+  @ApiResponse({
+    status: 410,
+    description: 'CAMPAIGNS_RETIRED (spec 104, etapa B).',
+  })
+  getNextStep() {
+    // Spec 104 (etapa B) — sin parámetros: responde 410 antes de validar.
+    throw campaignsRetired();
   }
 
   @Patch(':id/sync')

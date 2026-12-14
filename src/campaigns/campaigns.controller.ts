@@ -71,8 +71,13 @@ export class CampaignsController {
       'resumido). Endpoint público para cacheo offline.',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
-  findOneForRender(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.campaignsService.findOneForRender(id);
+  @ApiResponse({
+    status: 410,
+    description: 'CAMPAIGNS_RETIRED (spec 104, etapa B).',
+  })
+  findOneForRender() {
+    // Spec 104 (etapa B) — sin parámetros: responde 410 antes de validar.
+    throw campaignsRetired();
   }
 
   @Get(':id/sessions-summary')
