@@ -44,6 +44,17 @@ export class Spec104DropFarmerFarmId1789700000000 implements MigrationInterface 
           AND NOT EXISTS (SELECT 1 FROM "farmer_farms" p
                            WHERE p."farmer_id" = f."id" AND p."is_primary")`,
     );
+    // Criterio 3 (DH8-1): toda encuesta con sesión de campaña conserva el
+    // nombre de su campaña. Las sincronizadas por tabletas atrasadas después de
+    // la etapa A quedaron sin él (7 en producción, del 25 al 30-11-2026); se
+    // rellena desde las tablas de campañas, que se conservan. Idempotente.
+    await queryRunner.query(
+      `UPDATE "surveys" s SET "legacy_campaign_name" = c."name"
+         FROM "campaign_sessions" cs
+         JOIN "campaigns" c ON c."campaign_id" = cs."campaign_id"
+        WHERE cs."session_id" = s."campaign_session_id"
+          AND s."legacy_campaign_name" IS NULL`,
+    );
     // Borrar la columna arrastra su FK, se llame como se llame.
     await queryRunner.query(`ALTER TABLE "farmers" DROP COLUMN "farm_id"`);
   }
